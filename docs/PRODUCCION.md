@@ -48,19 +48,25 @@ docker compose -f docker-compose.production.yml ps
 
 ## CI de GitHub
 
-El workflow `.github/workflows/ci.yml` ejecuta instalación limpia, esquema demo, lint, build, pruebas API, smoke HTTP y rendimiento en cada push a `main`/`master` y en cada pull request.
+El workflow `.github/workflows/ci.yml` ejecuta instalación limpia, chequeo de tipos, compilación, pruebas API y comprobaciones de arranque y rendimiento en cada push a una rama y en cada pull request. Las pruebas usan PostgreSQL temporal de CI.
 
-El workflow `.github/workflows/pages.yml` publica el frontend en GitHub Pages como preview. Ese enlace sirve la interfaz React, pero no ejecuta Express ni PostgreSQL: el login y las operaciones necesitan el backend publicado mediante el Compose de producción o un proveedor equivalente. GitHub Pages puede publicar desde Actions si se habilita como fuente en Settings → Pages; en repositorios privados depende del plan de GitHub.
+El workflow `.github/workflows/pages.yml` publica el frontend en GitHub Pages tras una ejecución correcta de CI para un cambio en `master`. Habilita **GitHub Actions** como fuente en **Settings → Pages**. GitHub Pages sirve la interfaz React. El login y las operaciones usan las API de cada entorno.
 
 ## API gratuita y base de datos Neon
 
-Para una instalación sin coste, `render.yaml` define únicamente la API Docker gratuita. La base de datos se aloja en Neon Free y se conecta mediante el secreto `DATABASE_URL`; así no se utiliza el PostgreSQL gratuito de Render, que caduca a los 30 días.
+El Blueprint `render.yaml` define dos servicios Docker, uno para DEMO y otro para Desarrollo. Cada servicio usa su propia base PostgreSQL y recibe su cadena de conexión como secreto `DATABASE_URL`.
 
-1. Crea un proyecto gratuito en Neon y copia su cadena de conexión de PostgreSQL. No la subas al repositorio.
-2. Crea un Blueprint en Render usando este repositorio público y añade `DATABASE_URL` en las variables de entorno del servicio `almacensga-api`.
-3. Cuando Render entregue la URL de `almacensga-api`, crea en GitHub la variable de Actions `VITE_API_URL` con esa URL, sin añadir `/api`.
-4. Vuelve a ejecutar `Deploy frontend preview to GitHub Pages`.
+1. Aprovisiona dos bases PostgreSQL independientes en Neon y guarda sus cadenas de conexión como secretos.
+2. Conecta el repositorio de GitHub a Render y sincroniza el Blueprint. Asigna las conexiones de DEMO y Desarrollo a `almacensga-api` y `almacensga-api-development`, respectivamente.
+3. Crea las variables de GitHub Actions `VITE_API_URL` y `VITE_DEVELOPMENT_API_URL` con la URL base del servicio correspondiente. Escribe solo el origen HTTPS, sin la ruta `/api`.
+4. Prepara el esquema de cada base. En una base de prueba nueva ejecuta `npm run prisma:seed --workspace=@almacensga/api` después de `npm run prisma:push --workspace=@almacensga/api`. En una DEMO existente, usa el modo `--sites-only` del seed tras aplicar el esquema.
 
-El plan gratuito de Render no admite comandos `preDeploy`, así que el esquema y el seed demo deben ejecutarse una vez desde un entorno local conectado a Neon antes de iniciar sesión. La API gratuita puede dormirse por inactividad, pero los datos permanecen en Neon.
+El plan gratuito de Render no admite comandos de predespliegue. Los cambios de base se ejecutan desde un entorno autorizado que llegue a Neon, como un trabajo de GitHub Actions protegido con secretos por entorno. Aplica los cambios compatibles antes de publicar la API que los utiliza. [Despliegues de Render](https://render.com/docs/deploys#pre-deploy-command)
 
-El repositorio público es `https://github.com/Maek0s/almacensga`. La publicación del frontend se realiza mediante GitHub Actions; el backend y PostgreSQL deben desplegarse en una infraestructura con red y persistencia.
+## Actualizar la web sin entrar al servidor
+
+1. Abre y revisa un pull request en GitHub. CI comprueba tipos, compilación, pruebas de API y smoke.
+2. Fusiona el cambio en `master`. GitHub Actions despliega la versión verificada en Pages. En Render, los servicios conectados a GitHub siguen el modo **After CI Checks Pass** declarado en el Blueprint. [Publicación con GitHub Actions](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) · [Despliegue tras CI en Render](https://render.com/docs/deploys#integrating-with-ci)
+3. Verifica el acceso a cada entorno después del despliegue. Para recuperar una versión previa, revierte el cambio en GitHub y ejecuta el mismo flujo.
+
+Con el Compose de producción, activa el perfil `development` y proporciona `DATABASE_URL_DEVELOPMENT` si vas a habilitar Desarrollo. El proxy sirve ese entorno por `/dev-api` y DEMO por `/api`.

@@ -1,4 +1,4 @@
-export type WorkspaceResource = "stock" | "receipts" | "picking" | "shipments" | "installations" | "locations" | "movements" | "inventory" | "queries" | "users" | "products" | "replenishment" | "suppliers" | "customers" | "integrations" | "audit" | "roles";
+export type WorkspaceResource = "stock" | "receipts" | "picking" | "shipments" | "installations" | "locations" | "movements" | "inventory" | "queries" | "users" | "products" | "replenishment" | "suppliers" | "customers" | "integrations" | "audit" | "roles" | "loading_orders" | "operators" | "equipment";
 
 export type WorkspaceRow = Record<string, string | number | null> & { id: string };
 
@@ -74,7 +74,6 @@ const buildPicking = (): WorkspaceRow[] => Array.from({ length: 280 }, (_, index
   return {
     id: `picking-${number}`,
     reference: `PK-${pad(3150 + number)}`,
-    wave: `OLA-${pad((index % 84) + 1, 3)}`,
     order: `PED-${20260000 + number}`,
     customer: ["Grupo Atlas", "Retail Centro", "Hospital San Lucas", "Market Online", "Norte Industrial"][index % 5],
     route: `R-${String.fromCharCode(65 + (index % 8))}${(index % 6) + 1}`,
@@ -220,7 +219,7 @@ const buildQueries = (): WorkspaceRow[] => Array.from({ length: 36 }, (_, index)
     lastRun: dateAt(index % 7, 7 + (index % 11)),
     durationMs: 90 + ((index * 71) % 1800),
     executions: 12 + ((index * 19) % 920),
-    owner: ["Sistema", "Javier García", "Ana Developer", "Pablo Product Owner"][index % 4],
+    owner: ["Sistema", "Javier García", "Ana Developer", "Pablo Implantador"][index % 4],
     visibility: index % 3 === 0 ? "Privada" : "Instalación",
     status: index % 8 === 0 ? "Borrador" : "Publicada",
     updatedAt: dateAt(index % 16, 12),
@@ -232,9 +231,9 @@ const buildUsers = (): WorkspaceRow[] => Array.from({ length: 48 }, (_, index) =
   return {
     id: `user-${number}`,
     username: index === 0 ? "jgarcia" : `usuario${pad(number, 2)}`,
-    displayName: ["Javier García", "Marta López", "Álvaro Ruiz", "Ana Developer", "Pablo Product Owner"][index % 5],
+    displayName: ["Javier García", "Marta López", "Álvaro Ruiz", "Ana Developer", "Pablo Implantador"][index % 5],
     email: index === 0 ? "jgarcia@nortelog.com" : `usuario${pad(number, 2)}@nortelog.com`,
-    role: ["Gestor de almacén", "Gestor de almacén", "Gestor de almacén", "Developer", "Product Owner"][index % 5],
+    role: ["Gestor de almacén", "Gestor de almacén", "Gestor de almacén", "Developer", "Implantador"][index % 5],
     installation: `MADRID${pad((index % 8) + 1, 2)}`,
     warehouse: index % 3 === 0 ? "MADRID01_FRIO" : "MADRID01_MAIN",
     status: index % 10 === 0 ? "Bloqueado" : index % 7 === 0 ? "Pendiente" : "Activo",
@@ -407,7 +406,7 @@ const buildRoles = (): WorkspaceRow[] => Array.from({ length: 12 }, (_, index) =
   const role = [
     ["WAREHOUSE_MANAGER", "Gestor de almacén", "Operaciones"],
     ["DEVELOPER", "Developer", "Plataforma"],
-    ["PRODUCT_OWNER", "Product Owner", "Plataforma"],
+    ["PRODUCT_OWNER", "Implantador", "Plataforma"],
     ["RECEIVING_OPERATOR", "Operario de recepción", "Operaciones"],
     ["PICKING_OPERATOR", "Operario de picking", "Operaciones"],
     ["INVENTORY_OPERATOR", "Operario de inventario", "Operaciones"],
@@ -424,7 +423,7 @@ const buildRoles = (): WorkspaceRow[] => Array.from({ length: 12 }, (_, index) =
     lastReview: dateAt(index % 40, 12),
     active: index === 11 ? "No" : "Sí",
     status: index === 11 ? "Inactivo" : "Activo",
-    updatedBy: ["Ana Developer", "Pablo Product Owner"][index % 2],
+    updatedBy: ["Ana Developer", "Pablo Implantador"][index % 2],
     updatedAt: dateAt(index % 35, 10),
   };
 });
@@ -447,6 +446,9 @@ const datasets: Record<WorkspaceResource, WorkspaceRow[]> = {
   integrations: buildIntegrations(),
   audit: buildAudit(),
   roles: buildRoles(),
+  loading_orders: [],
+  operators: [],
+  equipment: [],
 };
 
 export const getWorkspaceRows = (resource: WorkspaceResource) => datasets[resource];

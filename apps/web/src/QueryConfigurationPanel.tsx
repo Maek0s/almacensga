@@ -19,6 +19,8 @@ import {
 
 type QueryConfigurationPanelProps = {
   resource: WorkspaceResource;
+  title: string;
+  initialColumns: QueryConfigurationColumn[];
   session: AuthSession;
   onReportError?: (incident: SupportIncident) => void;
   onClose: () => void;
@@ -30,7 +32,7 @@ type PortableQueryConfiguration = QueryConfigurationInput & {
   resource: WorkspaceResource;
 };
 
-const defaultSql = `SELECT sku, description, lot, warehouse, zone, quantity, available, reserved, status
+const defaultSql = `SELECT *
 FROM stock
 WHERE installation_id = :installationId
   AND available > 0
@@ -111,18 +113,18 @@ const downloadJson = (configuration: PortableQueryConfiguration) => {
   URL.revokeObjectURL(url);
 };
 
-export function QueryConfigurationPanel({ resource, session, onClose, onPublished, onReportError }: QueryConfigurationPanelProps) {
+export function QueryConfigurationPanel({ resource, title, initialColumns, session, onClose, onPublished, onReportError }: QueryConfigurationPanelProps) {
   const { t } = useI18n();
   const importInputRef = useRef<HTMLInputElement>(null);
   const [configuration, setConfiguration] = useState<QueryConfiguration | null>(null);
-  const [name, setName] = useState("Stock operativo");
-  const [description, setDescription] = useState("Existencias disponibles para la operación diaria del almacén.");
-  const [sqlText, setSqlText] = useState(defaultSql);
-  const [columns, setColumns] = useState<QueryConfigurationColumn[]>(cloneColumns(defaultColumns));
-  const [filtersText, setFiltersText] = useState(defaultFilters);
+  const [name, setName] = useState(title);
+  const [description, setDescription] = useState("");
+  const [sqlText, setSqlText] = useState(resource === "stock" ? defaultSql : `SELECT * FROM ${resource} WHERE installation_id = :installationId ORDER BY id ASC`);
+  const [columns, setColumns] = useState<QueryConfigurationColumn[]>(cloneColumns(initialColumns.length ? initialColumns : defaultColumns));
+  const [filtersText, setFiltersText] = useState(resource === "stock" ? defaultFilters : "status | Estado | select");
   const [parametersText, setParametersText] = useState("installationId");
-  const [defaultSort, setDefaultSort] = useState("lastMovement desc");
-  const [actionsText, setActionsText] = useState("Exportar, Ajustar stock, Ver movimientos");
+  const [defaultSort, setDefaultSort] = useState("");
+  const [actionsText, setActionsText] = useState("");
   const [allowedRolesText, setAllowedRolesText] = useState("WAREHOUSE_MANAGER, DEVELOPER, PRODUCT_OWNER");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -133,7 +135,7 @@ export function QueryConfigurationPanel({ resource, session, onClose, onPublishe
     let active = true;
     fetchQueryConfiguration(resource, session.token)
       .then((nextConfiguration) => {
-        if (!active) return;
+        if (!active || !nextConfiguration) return;
         setConfiguration(nextConfiguration);
         setName(nextConfiguration.name);
         setDescription(nextConfiguration.description ?? "");

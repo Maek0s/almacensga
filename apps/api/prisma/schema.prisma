@@ -28,6 +28,7 @@ model Installation {
   name           String
   clientId       String
   active         Boolean             @default(true)
+  loginVisible   Boolean             @default(false)
   city           String              @default("Madrid")
   timezone       String              @default("Europe/Madrid")
   environment    String              @default("Producción")
@@ -48,6 +49,10 @@ model Installation {
   receipts     Receipt[]
   pickingTasks PickingTask[]
   shipments    Shipment[]
+  loadingOrders TruckLoadingOrder[]
+  operators    WarehouseOperator[]
+  equipment    WarehouseEquipment[]
+  experience   InstallationExperience?
   locations    Location[]
   inventoryCounts InventoryCount[]
   replenishmentTasks ReplenishmentTask[]
@@ -152,6 +157,7 @@ model User {
   sessions     Session[]
   stockMovements StockMovement[]
   auditEvents  AuditEvent[]
+  notificationReads NotificationRead[]
   createdAt    DateTime            @default(now())
   updatedAt    DateTime            @updatedAt
 }
@@ -308,6 +314,8 @@ model PickingTask {
   units          Int          @default(0)
   progress       Int          @default(0)
   picker         String?
+  equipmentId    String?
+  equipment      WarehouseEquipment? @relation(fields: [equipmentId], references: [id], onDelete: SetNull)
   status         String
   createdAt      DateTime     @default(now())
   dueAt          DateTime?
@@ -333,6 +341,9 @@ model Shipment {
   carrier        String?
   tracking       String?
   packages       Int          @default(0)
+  /// Retained for earlier demo records. Current counts are per shipment line.
+  countedPackages Int?
+  countedAt      DateTime?
   units          Int          @default(0)
   weightKg       Float        @default(0)
   status         String
@@ -341,10 +352,86 @@ model Shipment {
   createdAt      DateTime     @default(now())
   notes          String?
   installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+  lines          ShipmentLine[]
 
   @@unique([installationId, reference])
   @@index([installationId, status])
   @@index([installationId, shippingDate])
+}
+
+model ShipmentLine {
+  id             String   @id @default(cuid())
+  shipmentId     String
+  sku            String
+  description    String
+  expectedUnits  Int
+  countedUnits   Int?
+  countedAt      DateTime?
+  version        Int      @default(1)
+  shipment       Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([shipmentId, sku])
+}
+
+model TruckLoadingOrder {
+  id             String       @id @default(cuid())
+  installationId String
+  reference      String
+  orderNumber    String?
+  vehicle        String?
+  dock           String?
+  carrier        String?
+  scheduledAt    DateTime?
+  packages       Int          @default(0)
+  status         String       @default("Pendiente")
+  observations   String?
+  createdAt      DateTime     @default(now())
+  installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+
+  @@unique([installationId, reference])
+  @@index([installationId, status])
+}
+
+model WarehouseOperator {
+  id             String       @id @default(cuid())
+  installationId String
+  code           String
+  name           String
+  shift          String?
+  zone           String?
+  status         String       @default("Activo")
+  installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+
+  @@unique([installationId, code])
+}
+
+model WarehouseEquipment {
+  id             String       @id @default(cuid())
+  installationId String
+  code           String
+  name           String
+  type           String
+  zone           String?
+  status         String       @default("Disponible")
+  pickingTasks   PickingTask[]
+  replenishmentTasks ReplenishmentTask[]
+  installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+
+  @@unique([installationId, code])
+}
+
+model InstallationExperience {
+  installationId String       @id
+  brandColor     String       @default("#24559B")
+  sidebarColor   String       @default("#1B2A41")
+  dashboardWidgets Json
+  hiddenScreens  Json
+  activityDays   Int          @default(7)
+  taskWarningMinutes Int      @default(60)
+  customParameters Json       @default("[]")
+  parameterRevision Int       @default(0)
+  installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
+  updatedAt      DateTime     @updatedAt
 }
 
 model Location {
@@ -417,6 +504,8 @@ model ReplenishmentTask {
   priority       String       @default("Normal")
   status         String
   operator       String?
+  equipmentId    String?
+  equipment      WarehouseEquipment? @relation(fields: [equipmentId], references: [id], onDelete: SetNull)
   reason         String?
   route          String?
   createdAt      DateTime     @default(now())
@@ -561,9 +650,21 @@ model AuditEvent {
   client         Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
   installation   Installation @relation(fields: [installationId], references: [id], onDelete: Cascade)
   user           User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  notificationReads NotificationRead[]
 
   @@index([installationId, createdAt])
+  @@index([installationId, eventType, createdAt])
   @@index([clientId, resource, action])
+}
+
+model NotificationRead {
+  userId     String
+  eventId    String
+  readAt     DateTime   @default(now())
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event      AuditEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([userId, eventId])
 }
 
 model QueryConfiguration {

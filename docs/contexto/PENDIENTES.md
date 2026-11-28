@@ -1,5 +1,7 @@
 # Pendientes de Almacén SGA
 
+Rumbo6 está en fase de boceto. Las decisiones de despliegue para instalaciones de clientes se revisarán antes de preparar la puesta en producción.
+
 Estado revisado el 12/09/2026. `[~]` indica que queda una evolución de producción, aunque el flujo demo o la primera vertical ya estén operativos.
 
 ## Cerrado en esta iteración
@@ -23,6 +25,7 @@ Estado revisado el 12/09/2026. `[~]` indica que queda una evolución de producci
 
 ## Evolución pendiente
 
+- [ ] **Prioridad alta — Actualización remota de Rumbo6.** Definir cómo publicar y aplicar nuevas versiones de la web y la API en instalaciones de clientes sin entrar en su red. Incluir migraciones de base de datos, comprobaciones tras el despliegue y recuperación de la versión anterior. El planteamiento se retoma más adelante.
 - [~] Sustituir la autenticación demo propia por Better Auth. Requiere planificar la migración de tablas de usuario/sesión y conservar las asignaciones actuales sin pérdida de sesiones ni permisos. La implementación actual queda estable y documentada hasta disponer de la dependencia y una migración verificable.
 - [x] Reemplazar progresivamente `WorkspaceRecord`/JSON por agregados Prisma tipados en usuarios, roles, auditoría e integraciones. Los módulos operativos, movimientos, consultas guardadas y maestros principales ya se han migrado; `WorkspaceRecord` queda como compatibilidad para datos legacy.
 - [~] Extraer repositorios y casos de uso por módulo para reducir el endpoint de workspace monolítico sin romper las vistas SQL configurables.

@@ -54,8 +54,7 @@ describe("autenticación SGA", () => {
     expect(dashboard.body.metrics).toMatchObject({ stock: expect.any(Number), pendingReceipts: expect.any(Number), pickingTasks: expect.any(Number), shipmentsToday: expect.any(Number) });
 
     const metrics = await request(app).get("/api/metrics").set("Authorization", `Bearer ${token}`);
-    expect(metrics.status).toBe(200);
-    expect(metrics.body.routes["GET /api/dashboard"]).toMatchObject({ count: expect.any(Number), averageMs: expect.any(Number) });
+    expect(metrics.status).toBe(403);
 
     const logout = await request(app).post("/api/auth/logout").set("Authorization", `Bearer ${token}`);
     expect(logout.status).toBe(204);
@@ -64,7 +63,7 @@ describe("autenticación SGA", () => {
     expect(expired.status).toBe(401);
   });
 
-  it("aplica permisos: el gerente opera almacén pero no administra instalaciones", async () => {
+  it("permite al gestor operar el almacén y restringe el acceso al sistema", async () => {
     const login = await request(app).post("/api/auth/login").send({ username: "jgarcia", password: "demo123" });
     const token = login.body.token as string;
 
@@ -76,14 +75,88 @@ describe("autenticación SGA", () => {
     expect(stock.body.generatedRows).toBeGreaterThan(3000);
     expect(stock.body.items.length).toBeGreaterThan(0);
 
-    for (const resource of ["locations", "movements", "inventory", "queries", "products", "replenishment", "suppliers", "customers", "audit"]) {
+    for (const resource of ["locations", "movements", "inventory", "products", "replenishment", "suppliers", "customers"]) {
       const moduleResponse = await request(app).get(`/api/workspace/${resource}?pageSize=25`).set("Authorization", `Bearer ${token}`);
       expect(moduleResponse.status).toBe(200);
       expect(moduleResponse.body.generatedRows).toBeGreaterThan(0);
     }
 
-    const installations = await request(app).get("/api/workspace/installations").set("Authorization", `Bearer ${token}`);
-    expect(installations.status).toBe(403);
+    for (const path of ["/api/workspace/installations", "/api/workspace/queries", "/api/workspace/audit", "/api/page-actions/audit", "/api/query-configurations/queries", "/api/tools/runs"]) {
+      const response = await request(app).get(path).set("Authorization", `Bearer ${token}`);
+      expect(response.status, path).toBe(403);
+    }
+
+    const createQuery = await request(app).post("/api/workspace/queries").set("Authorization", `Bearer ${token}`).send({ payload: { code: "FORBIDDEN" } });
+    expect(createQuery.status).toBe(403);
+
+    for (const tool of ["loop/execute", "xml/import"]) {
+      const response = await request(app).post(`/api/tools/${tool}`).set("Authorization", `Bearer ${token}`).send({});
+      expect(response.status, tool).toBe(403);
+    }
+  });
+
+  it("valida la instalación seleccionada y aplica su configuración por rol", async () => {
+    const catalog = await request(app).get("/api/auth/installations");
+    const zaragoza = catalog.body.installations.find(({ code }: { code: string }) => code === "ZARAGOZA01");
+    expect(zaragoza).toMatchObject({
+      client: { name: "Nortelog", logoKey: "nortelog" },
+      experience: { brandColor: "#85421E" },
+    });
+    expect((await request(app).post("/api/auth/login").send({ username: "jgarcia", password: "demo123", installationId: "otro-centro" })).status).toBe(403);
+
+    const manager = await request(app).post("/api/auth/login").send({ username: "jgarcia", password: "demo123", installationId: zaragoza.id });
+    expect(manager.body.installation.code).toBe("ZARAGOZA01");
+    const asManager = { Authorization: `Bearer ${manager.body.token}` };
+    for (const path of ["/api/workspace/suppliers", "/api/logs"]) expect((await request(app).get(path).set(asManager)).status).toBe(403);
+    expect((await request(app).put("/api/installation-experience").set(asManager).send({})).status).toBe(403);
+    const stock = await request(app).get("/api/workspace/stock").set(asManager);
+    expect(stock.body.items).toEqual([expect.objectContaining({ sku: "EBR-410" })]);
+
+    const developer = await request(app).post("/api/auth/login").send({ username: "adev", password: "demo123", installationId: zaragoza.id });
+    const asDeveloper = { Authorization: `Bearer ${developer.body.token}` };
+    const settings = await request(app).get("/api/installation-experience").set(asDeveloper);
+    const saved = await request(app).put("/api/installation-experience").set(asDeveloper).send({ ...settings.body, dashboardWidgets: ["stock"] });
+    expect(saved.body.dashboardWidgets).toEqual(["stock"]);
+    expect((await request(app).put("/api/installation-experience").set(asDeveloper).send(settings.body)).status).toBe(200);
+    const equipment = await request(app).get("/api/workspace/equipment").set(asManager);
+    expect(equipment.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ name: "Carretilla retráctil Ebro" })]));
+    expect((await request(app).patch(`/api/workspace/equipment/${equipment.body.items[0].id}`).set(asDeveloper).send({ payload: { status: "En uso" } })).status).toBe(403);
+  });
+
+  it("registra conteos y notificaciones y separa el historial de eliminaciones", async () => {
+    const login = await request(app).post("/api/auth/login").send({ username: "powner", password: "demo123" });
+    expect(login.body.role.name).toBe("Implantador");
+    const headers = { Authorization: `Bearer ${login.body.token}` };
+    const shipment = await request(app).post("/api/workspace/shipments").set(headers).send({ payload: { reference: `EX-COUNT-${Date.now()}` } });
+    expect(shipment.status).toBe(201);
+    const route = `/api/shipments/${shipment.body.id}`;
+    const articles = await prisma.product.findMany({ where: { installationId: login.body.installation.id, active: { not: "No" } }, orderBy: { sku: "asc" }, take: 2 });
+    const [first, second] = await Promise.all(articles.map(({ sku }, index) => request(app).post(`${route}/lines`).set(headers).send({ sku, expectedUnits: index + 4 })));
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+
+    const updates = [{ id: first.body.id, version: first.body.version, countedUnits: 3 }, { id: second.body.id, version: second.body.version, countedUnits: 0 }];
+    expect((await request(app).put(`${route}/count`).set(headers).send({ lines: updates })).status).toBe(204);
+    expect((await request(app).put(`${route}/count`).set(headers).send({ lines: [updates[0], { ...updates[1], version: 2, countedUnits: 1 }] })).status).toBe(409);
+    const contents = await request(app).get(`${route}/lines`).set(headers);
+    expect(contents.body.lines).toEqual([
+      expect.objectContaining({ sku: articles[0].sku, expectedUnits: 4, countedUnits: 3, version: 2 }),
+      expect.objectContaining({ sku: articles[1].sku, expectedUnits: 5, countedUnits: 0, version: 2 }),
+    ]);
+    const inbox = await request(app).get("/api/notifications").set(headers);
+    const item = inbox.body.items.find(({ action }: { action: string }) => action === "SHIPMENT_COUNT_RECORDED");
+    expect(item).toMatchObject({ read: false });
+    expect((await request(app).patch(`/api/notifications/${item.id}/read`).set(headers)).status).toBe(204);
+    const refreshed = await request(app).get("/api/notifications").set(headers);
+    expect(refreshed.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: item.id, read: true })]));
+
+    const location = await request(app).post("/api/workspace/locations").set(headers).send({ payload: { code: `TEST-EMPTY-${Date.now()}`, capacity: 10 } });
+    expect(location.status).toBe(201);
+    expect((await request(app).delete(`/api/workspace/locations/${location.body.id}`).set(headers)).status).toBe(204);
+    const deletions = await request(app).get("/api/logs?category=deletions&search=LOCATION_DELETED").set(headers);
+    expect(deletions.body.items).toEqual([expect.objectContaining({ action: "LOCATION_DELETED", resource: "locations", outcome: "SUCCESS" })]);
+    expect(deletions.body.items[0]).not.toHaveProperty("details");
+    expect((await request(app).get("/api/logs?category=operations&search=LOCATION_DELETED").set(headers)).body.items).toEqual([]);
   });
 
   it("permite a Developer consultar configuración, integraciones y roles", async () => {
@@ -94,7 +167,8 @@ describe("autenticación SGA", () => {
     const installations = await request(app).get("/api/workspace/installations?pageSize=25").set("Authorization", `Bearer ${token}`);
     expect(installations.status).toBe(200);
     expect(installations.body.total).toBeGreaterThanOrEqual(24);
-    expect(installations.body.items).toHaveLength(24);
+    expect(installations.body.items).toHaveLength(25);
+    expect(installations.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ code: "ZARAGOZA01" })]));
 
     const installation = installations.body.items[0] as { id: string; name: string; code: string };
     const updatedInstallation = await request(app).put(`/api/installations/${installation.id}`).set("Authorization", `Bearer ${token}`).send({
@@ -145,7 +219,8 @@ describe("autenticación SGA", () => {
     expect(movement.status).toBe(201);
     expect(movement.body.stock).toMatchObject({ sku: before.sku, available: before.available + 7 });
 
-    const audit = await request(app).get("/api/workspace/audit?pageSize=25&search=STOCK_MOVEMENT").set("Authorization", `Bearer ${token}`);
+    const developer = await request(app).post("/api/auth/login").send({ username: "adev", password: "demo123" });
+    const audit = await request(app).get("/api/workspace/audit?pageSize=25&search=STOCK_MOVEMENT").set("Authorization", `Bearer ${developer.body.token}`);
     expect(audit.status).toBe(200);
     expect(audit.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ action: "STOCK_MOVEMENT", outcome: "Correcto" })]));
 

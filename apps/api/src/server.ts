@@ -6,35 +6,55 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { getWorkspaceRows, type WorkspaceResource } from "./warehouse-data.js";
 import { executeIntegrationAdapter } from "./integration-adapters.js";
 import { createWorkspaceRepository } from "./workspace-repository.js";
+import { canConfigureInstallation, canViewScreen, getInstallationExperience, getInstallationParameters, parseInstallationExperience, parseInstallationParameters, saveInstallationExperience, saveInstallationParameters } from "./installation-experience.js";
+import { assignTaskEquipment, listOpenTasks, parseTaskAssignment, TaskAssignmentConflict, taskFilters, taskSources } from "./task-control.js";
+import { getDashboardData, getDashboardRowFilter, getLogDetails, getNotifications, listLogs, logCategories, logLevels, markNotificationsRead } from "./warehouse-insights.js";
+import { createShipmentCountRouter } from "./shipment-count.js";
+import { getSupportIncident, parseSupportReport, saveSupportIncident } from "./support-incidents.js";
+import { getParameterCatalog, parseParameterCatalog, saveParameterCatalog } from "./custom-parameters.js";
+import { createRequestPerformance } from "./request-performance.js";
+import { captureLogException } from "./log-diagnostics.js";
 
 const app = express();
 const prisma = new PrismaClient();
 const workspaceRepository = createWorkspaceRepository(prisma);
 const port = Number(process.env.PORT ?? 3000);
+const configuredEnvironment = process.env.SGA_ENVIRONMENT?.trim().toLowerCase();
+const workspaceEnvironment = configuredEnvironment === "production" || configuredEnvironment === "development" ? configuredEnvironment : "demo";
 const supportWebhookUrl = process.env.SUPPORT_WEBHOOK_URL?.trim() || "";
 const sessionDurationMs = 8 * 60 * 60 * 1000;
 const loginAttemptWindowMs = Math.max(60_000, Number(process.env.LOGIN_RATE_LIMIT_WINDOW_MS ?? 15 * 60 * 1000));
 const loginAttemptLimit = Math.max(3, Number(process.env.LOGIN_RATE_LIMIT_MAX ?? 8));
-const requestMetrics = new Map<string, { count: number; errors: number; totalMs: number; maxMs: number }>();
-const slowRequestThresholdMs = Math.max(250, Number(process.env.SLOW_REQUEST_THRESHOLD_MS ?? 1000));
-type SlowRequestMetric = { method: string; path: string; statusCode: number; durationMs: number; completedAt: string; requestId: string };
-const slowRequests: SlowRequestMetric[] = [];
+const configuredSlowThreshold = Number(process.env.SLOW_REQUEST_THRESHOLD_MS ?? 1000);
+const slowRequestThresholdMs = Number.isFinite(configuredSlowThreshold) ? Math.max(250, configuredSlowThreshold) : 1000;
+const requestPerformance = createRequestPerformance(slowRequestThresholdMs);
+const warningHttpStatuses = new Set([400, 403, 409, 422, 429]);
 
 app.use(cors({ origin: true }));
 app.use(express.json({ limit: "1mb" }));
 app.use((request, response, next) => {
-  const startedAt = Date.now();
-  const requestId = request.header("x-request-id")?.slice(0, 120) || randomBytes(8).toString("hex");
+  const startedAt = performance.now();
+  const traceId = randomBytes(8).toString("hex");
+  const requestId = request.header("x-request-id")?.slice(0, 120) || traceId;
   response.setHeader("X-Request-ID", requestId);
   response.on("finish", () => {
-    const route = String(request.route?.path ?? request.path);
-    const key = `${request.method} ${route}`;
-    const durationMs = Date.now() - startedAt;
-    const previous = requestMetrics.get(key) ?? { count: 0, errors: 0, totalMs: 0, maxMs: 0 };
-    requestMetrics.set(key, { count: previous.count + 1, errors: previous.errors + (response.statusCode >= 500 ? 1 : 0), totalMs: previous.totalMs + durationMs, maxMs: Math.max(previous.maxMs, durationMs) });
-    if (durationMs >= slowRequestThresholdMs) {
-      slowRequests.unshift({ method: request.method, path: route, statusCode: response.statusCode, durationMs, completedAt: new Date().toISOString(), requestId });
-      if (slowRequests.length > 50) slowRequests.length = 50;
+    const actor = response.locals.session as SessionContext | undefined;
+    const prefix = typeof response.locals.performanceRoutePrefix === "string" ? response.locals.performanceRoutePrefix : "";
+    const route = request.route ? prefix + String(request.route.path) : "api";
+    const durationMs = Math.round(performance.now() - startedAt);
+    if (actor && request.route && route !== "/api/metrics") {
+      requestPerformance.record(actor.installation.id, {
+        method: request.method, path: route, statusCode: response.statusCode, durationMs,
+        completedAt: new Date().toISOString(), requestId: traceId,
+      });
+    }
+    if (actor && (request.route || response.statusCode >= 500)) {
+      const status = response.statusCode;
+      const action = status >= 500 ? "HTTP_ERROR" : warningHttpStatuses.has(status) ? "HTTP_WARNING" : durationMs >= slowRequestThresholdMs ? "SLOW_REQUEST" : null;
+      if (action) {
+        const exception = response.locals.logException as Prisma.InputJsonObject | undefined;
+        void prisma.auditEvent.create({ data: { clientId: actor.client.id, installationId: actor.installation.id, userId: actor.user.id, eventType: "TECHNICAL", resource: route, action, outcome: action === "HTTP_ERROR" ? "ERROR" : "WARNING", entityId: traceId, details: { status, durationMs, method: request.method, ...(exception ? { exception } : {}) } } }).catch(() => console.error("No se pudo guardar el evento técnico", traceId));
+      }
     }
   });
   next();
@@ -50,26 +70,28 @@ const sessionInclude = {
 type SessionContext = {
   sessionId: string;
   token: string;
+  workspaceEnvironment: typeof workspaceEnvironment;
   user: { id: string; username: string; displayName: string; email: string };
   client: { id: string; code: string; name: string; logoKey: string | null };
-  installation: { id: string; code: string; name: string; environment: string; warehouseId: string | null };
+  installation: { id: string; code: string; name: string; timezone: string; environment: string; warehouseId: string | null };
   role: { key: string; name: string; permissions: string[] };
 };
 
 type SessionRecord = Awaited<ReturnType<typeof prisma.session.findUniqueOrThrow>> & {
   user: { id: string; username: string; displayName: string; email: string; client: { id: string; code: string; name: string; logoKey: string | null }; assignments: Array<{ installationId: string; role: { key: string; name: string; permissions: Array<{ permission: { key: string } }> } }> };
-  installation: { id: string; code: string; name: string; environment: string; warehouses: Array<{ id: string }> };
+  installation: { id: string; code: string; name: string; timezone: string; environment: string; warehouses: Array<{ id: string }> };
 };
 
 const serializeSession = (session: SessionRecord, token: string): SessionContext => ({
   sessionId: session.id,
   token,
+  workspaceEnvironment,
   user: { id: session.user.id, username: session.user.username, displayName: session.user.displayName, email: session.user.email },
   client: { id: session.user.client.id, code: session.user.client.code, name: session.user.client.name, logoKey: session.user.client.logoKey },
-  installation: { id: session.installation.id, code: session.installation.code, name: session.installation.name, environment: session.installation.environment, warehouseId: session.installation.warehouses[0]?.id ?? null },
+  installation: { id: session.installation.id, code: session.installation.code, name: session.installation.name, timezone: session.installation.timezone, environment: session.installation.environment, warehouseId: session.installation.warehouses[0]?.id ?? null },
   role: (() => {
     const role = session.user.assignments.find((assignment) => assignment.installationId === session.installation.id)?.role;
-    return role ? { key: role.key, name: role.name, permissions: role.permissions.map(({ permission }) => permission.key) } : { key: "WAREHOUSE_MANAGER", name: "Gestor de almacén", permissions: ["workspace.read", "workspace.operate", "tools.xml.import", "tools.loop.execute", "audit.read"] };
+    return role ? { key: role.key, name: role.key === "PRODUCT_OWNER" ? "Implantador" : role.name, permissions: role.permissions.map(({ permission }) => permission.key) } : { key: "WAREHOUSE_MANAGER", name: "Gestor de almacén", permissions: [] };
   })(),
 });
 
@@ -121,7 +143,9 @@ const requireSession = async (request: Request, response: Response, next: NextFu
   if (!token) return response.status(401).json({ message: "Sesión no encontrada" });
 
   const session = await prisma.session.findFirst({ where: { tokenHash: hashToken(token), expiresAt: { gt: new Date() } }, include: sessionInclude });
-  if (!session) return response.status(401).json({ message: "La sesión ha expirado" });
+  if (!session?.user.active || !session.installation.active || session.installation.clientId !== session.user.clientId || !session.user.assignments.some((assignment) => assignment.installationId === session.installationId)) {
+    return response.status(401).json({ message: "La sesión ha expirado o la instalación ya no está asignada" });
+  }
 
   response.locals.session = serializeSession(session as SessionRecord, token);
   return next();
@@ -133,32 +157,50 @@ app.get("/api/health", async (_request, response) => {
   response.status(healthy ? 200 : 503).json({ status: healthy ? "ok" : "degraded", service: "api", database: database.status, latencyMs: database.latencyMs, timestamp: new Date().toISOString() });
 });
 
+app.get("/api/auth/installations", async (_request, response) => {
+  const installations = await prisma.installation.findMany({
+    where: { active: true, loginVisible: true, client: { active: true } },
+    orderBy: { code: "asc" },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      city: true,
+      client: { select: { name: true, logoKey: true } },
+      experience: { select: { brandColor: true, sidebarColor: true } },
+    },
+  });
+  response.json({ installations });
+});
+
 app.post("/api/auth/login", async (request, response) => {
-  const { username, password } = request.body as { username?: unknown; password?: unknown };
+  const { username, password, installationId } = request.body as { username?: unknown; password?: unknown; installationId?: unknown };
   if (typeof username !== "string" || typeof password !== "string" || !username || !password) {
     return response.status(400).json({ message: "Usuario y contraseña son obligatorios" });
   }
   if (username.length > 80 || password.length > 200) return response.status(400).json({ message: "Las credenciales superan la longitud permitida" });
+  if (installationId !== undefined && (typeof installationId !== "string" || !installationId || installationId.length > 64)) return response.status(400).json({ message: "La instalación indicada no es válida" });
   const attemptKey = `${request.ip ?? "unknown"}:${username.toLowerCase()}`;
   if (await loginRateLimited(attemptKey)) {
     return response.status(429).json({ message: "Demasiados intentos. Espera unos minutos antes de volver a intentarlo." });
   }
 
-  const user = await prisma.user.findUnique({ where: { username }, include: { assignments: true } });
+  const user = await prisma.user.findUnique({ where: { username }, include: { assignments: { include: { installation: true }, orderBy: { installationId: "asc" } } } });
   if (!user?.active || !(await compare(password, user.passwordHash))) {
     await recordLoginFailure(attemptKey);
     return response.status(401).json({ message: "Usuario o contraseña incorrectos" });
   }
   await clearLoginFailures(attemptKey);
 
-  const assignment = user.assignments[0];
-  if (!assignment) return response.status(403).json({ message: "El usuario no tiene una instalación asignada" });
+  const assignment = user.assignments.find(({ installation }) => installation.active && installation.clientId === user.clientId && (installationId === undefined || installation.id === installationId));
+  if (!assignment) return response.status(403).json({ message: installationId ? "El usuario no tiene acceso a la instalación seleccionada" : "El usuario no tiene una instalación asignada" });
 
   const token = randomBytes(32).toString("hex");
   await prisma.session.deleteMany({ where: { expiresAt: { lt: new Date() } } });
-  const session = await prisma.session.create({
-    data: { tokenHash: hashToken(token), userId: user.id, installationId: assignment.installationId, expiresAt: new Date(Date.now() + sessionDurationMs) },
-    include: sessionInclude,
+  const session = await prisma.$transaction(async (transaction) => {
+    const created = await transaction.session.create({ data: { tokenHash: hashToken(token), userId: user.id, installationId: assignment.installationId, expiresAt: new Date(Date.now() + sessionDurationMs) }, include: sessionInclude });
+    await transaction.auditEvent.create({ data: { clientId: user.clientId, installationId: assignment.installationId, userId: user.id, eventType: "ACCESS", resource: "auth", action: "LOGIN" } });
+    return created;
   });
 
   return response.json(serializeSession(session as SessionRecord, token));
@@ -166,38 +208,159 @@ app.post("/api/auth/login", async (request, response) => {
 
 app.post("/api/auth/logout", requireSession, async (request, response) => {
   const token = getBearerToken(request);
-  if (token) await prisma.session.deleteMany({ where: { tokenHash: hashToken(token) } });
+  const actor = response.locals.session as SessionContext;
+  if (token) await prisma.$transaction(async (transaction) => {
+    const deleted = await transaction.session.deleteMany({ where: { tokenHash: hashToken(token) } });
+    if (deleted.count) await transaction.auditEvent.create({ data: { clientId: actor.client.id, installationId: actor.installation.id, userId: actor.user.id, eventType: "ACCESS", resource: "auth", action: "LOGOUT" } });
+  });
   return response.status(204).send();
 });
 
 app.get("/api/auth/me", requireSession, (_request, response) => response.json(response.locals.session));
 
-app.get("/api/dashboard", requireSession, async (_request, response) => {
+app.get("/api/installation-experience", requireSession, async (_request, response) => {
   const session = response.locals.session as SessionContext;
-  const [stock, pendingReceipts, pickingTasks, shipmentsToday] = await Promise.all([
-    prisma.stockItem.aggregate({ where: { installationId: session.installation.id }, _sum: { quantity: true } }),
-    prisma.receipt.count({ where: { installationId: session.installation.id, status: { in: ["Pendiente", "En descarga", "Parcial"] } } }),
-    prisma.pickingTask.count({ where: { installationId: session.installation.id, status: { in: ["Pendiente", "En curso", "Pausado"] } } }),
-    prisma.shipment.count({ where: { installationId: session.installation.id, status: { in: ["Pendiente", "Listo para cargar", "En tránsito"] } } }),
-  ]);
-  return response.json({ installation: session.installation.name, client: session.client.name, metrics: { stock: stock._sum.quantity ?? 0, pendingReceipts, pickingTasks, shipmentsToday } });
+  const experience = await getInstallationExperience(prisma, session.installation.id);
+  const hiddenScreens = canConfigureInstallation(session) ? experience.hiddenScreens : { [session.role.key]: experience.hiddenScreens[session.role.key] ?? [] };
+  response.json({ ...experience, hiddenScreens });
 });
 
-const workspaceResources = new Set<WorkspaceResource>(["stock", "receipts", "picking", "shipments", "installations", "locations", "movements", "inventory", "queries", "users", "products", "replenishment", "suppliers", "customers", "integrations", "audit", "roles"]);
+app.put("/api/installation-experience", requireSession, async (request, response) => {
+  const session = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(session)) return response.status(403).json({ message: "Tu rol no puede configurar esta instalación" });
+  const parsed = parseInstallationExperience(request.body);
+  if (!parsed.data) return response.status(400).json({ message: parsed.error });
+  return response.json(await saveInstallationExperience(prisma, session, parsed.data));
+});
+
+app.get("/api/installation-parameters", requireSession, async (_request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(actor)) return response.status(403).json({ message: "Tu rol no puede consultar los parámetros" });
+  return response.json(await getInstallationParameters(prisma, actor.installation.id));
+});
+
+app.put("/api/installation-parameters", requireSession, async (request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(actor)) return response.status(403).json({ message: "Tu rol no puede modificar los parámetros" });
+  const data = parseInstallationParameters(request.body);
+  if (!data) return response.status(400).json({ message: "Selecciona valores válidos para el periodo y el aviso de tareas" });
+  return response.json(await saveInstallationParameters(prisma, actor, data));
+});
+
+app.get("/api/custom-parameters", requireSession, async (_request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(actor)) return response.status(403).json({ message: "Tu rol no puede consultar los parámetros" });
+  return response.json(await getParameterCatalog(prisma, actor.installation.id));
+});
+
+app.put("/api/custom-parameters", requireSession, async (request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(actor)) return response.status(403).json({ message: "Tu rol no puede modificar los parámetros" });
+  const parsed = parseParameterCatalog(request.body);
+  if ("error" in parsed) return response.status(400).json({ message: parsed.error });
+  const saved = await saveParameterCatalog(prisma, actor, parsed.data);
+  if (!saved) return response.status(409).json({ message: "Otra persona cambió los parámetros. Exporta tu borrador si quieres conservarlo y recarga la lista antes de guardar." });
+  return response.json(saved);
+});
+
+app.get("/api/tasks", requireSession, async (request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!hasPermission(actor, "workspace.read")) return response.status(403).json({ message: "Tu rol no puede consultar tareas" });
+  const source = taskSources.find((value) => value === (request.query.source ?? "all"));
+  const filter = taskFilters.find((value) => value === (request.query.filter ?? "open"));
+  const page = Number(request.query.page ?? 1);
+  if (!source || !filter || !Number.isInteger(page) || page < 1 || page > 4000) return response.status(400).json({ message: "Revisa los filtros de tareas" });
+  const search = typeof request.query.search === "string" ? request.query.search.trim().slice(0, 120) : "";
+  const result = await listOpenTasks(prisma, actor, source, filter, page, hasPermission(actor, "workspace.operate"), search);
+  return result ? response.json(result) : response.status(403).json({ message: "Tu rol no puede consultar el control de tareas" });
+});
+
+app.patch("/api/tasks/equipment", requireSession, async (request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!hasPermission(actor, "workspace.operate")) return response.status(403).json({ message: "Tu rol no puede asignar recursos" });
+  const assignment = parseTaskAssignment(request.body);
+  if (!assignment) return response.status(400).json({ message: "Selecciona las tareas y un recurso válido" });
+  try {
+    const result = await assignTaskEquipment(prisma, actor, assignment);
+    return result ? response.json(result) : response.status(403).json({ message: "Tu rol no puede modificar estas tareas" });
+  } catch (error) {
+    if (error instanceof TaskAssignmentConflict) {
+      response.locals.logException = captureLogException(error, error.message);
+      return response.status(409).json({ message: error.message });
+    }
+    throw error;
+  }
+});
+
+app.get("/api/dashboard", requireSession, async (_request, response) => {
+  const session = response.locals.session as SessionContext;
+  const data = await getDashboardData(prisma, session.installation.id);
+  return response.json({ installation: session.installation.name, client: session.client.name, ...data });
+});
+
+app.get("/api/notifications", requireSession, async (_request, response) =>
+  response.json(await getNotifications(prisma, response.locals.session as SessionContext)));
+
+app.patch("/api/notifications/read-all", requireSession, async (_request, response) => {
+  await markNotificationsRead(prisma, response.locals.session as SessionContext);
+  return response.status(204).send();
+});
+
+app.patch("/api/notifications/:id/read", requireSession, async (request, response) => {
+  const saved = await markNotificationsRead(prisma, response.locals.session as SessionContext, getRouteResource(request.params.id));
+  return saved ? response.status(204).send() : response.status(404).json({ message: "Notificación no encontrada" });
+});
+
+app.get("/api/logs", requireSession, async (request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(actor)) return response.status(403).json({ message: "Tu rol no puede consultar los registros" });
+  const category = String(request.query.category ?? "all");
+  const outcome = String(request.query.outcome ?? "");
+  const requestedLevel = String(request.query.level ?? "");
+  const level = logLevels.find((value) => value === requestedLevel);
+  const page = Number(request.query.page ?? 1);
+  const parseDay = (value: unknown) => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? undefined : date;
+  };
+  const from = parseDay(request.query.from);
+  const to = parseDay(request.query.to);
+  if (!Object.hasOwn(logCategories, category) || !["", "SUCCESS", "ERROR", "OPEN", "WARNING"].includes(outcome) || (requestedLevel && !level) || !Number.isInteger(page) || page < 1 || page > 4000 || (request.query.from && !from) || (request.query.to && !to) || (from && to && from > to)) {
+    return response.status(400).json({ message: "Revisa los filtros de registros" });
+  }
+  if (to) to.setUTCDate(to.getUTCDate() + 1);
+  return response.json(await listLogs(prisma, actor, { category: category as keyof typeof logCategories, outcome, level, page, search: String(request.query.search ?? "").trim().slice(0, 100), from, to }));
+});
+
+app.get("/api/logs/:id", requireSession, async (request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(actor)) return response.status(403).json({ message: "Tu rol no puede consultar los registros" });
+  response.setHeader("Cache-Control", "no-store");
+  const id = typeof request.params.id === "string" ? request.params.id : "";
+  const log = await getLogDetails(prisma, actor, id);
+  return log ? response.json(log) : response.status(404).json({ message: "Registro no encontrado en esta instalación" });
+});
+
+const addedWorkspaceResources = ["loading_orders", "operators", "equipment"] as const;
+const workspaceResources = new Set<WorkspaceResource>(["stock", "receipts", "picking", "shipments", "installations", "locations", "movements", "inventory", "queries", "users", "products", "replenishment", "suppliers", "customers", "integrations", "audit", "roles", ...addedWorkspaceResources]);
 const configurationRoles = new Set(["DEVELOPER", "PRODUCT_OWNER"]);
 const hasPermission = (session: SessionContext, permission: string) => session.role.permissions.includes(permission);
 const requirePermission = (session: SessionContext, permission: string) => hasPermission(session, permission) || configurationRoles.has(session.role.key);
-const configurableQueryResources = new Set(["stock", "receipts", "picking", "shipments", "inventory", "movements", "queries", "locations", "products", "replenishment", "suppliers", "customers", "users", "roles", "integrations"]);
-const storedWorkspaceResources = new Set(["receipts", "picking", "shipments", "locations", "movements", "inventory", "queries", "users", "products", "replenishment", "suppliers", "customers", "integrations", "audit", "roles"]);
-const typedWorkspaceResources = new Set(["receipts", "picking", "shipments", "locations", "inventory", "replenishment", "products", "suppliers", "customers", "integrations", "movements", "queries", "users", "roles"]);
+const canAccessSystem = (session: SessionContext) => session.role.key !== "WAREHOUSE_MANAGER";
+const canAccessSystemResource = (session: SessionContext, resource: string) =>
+  resource === "audit" ? canConfigureInstallation(session) : resource !== "queries" || canAccessSystem(session);
+const configurableQueryResources = new Set(["stock", "receipts", "picking", "shipments", "inventory", "movements", "queries", "locations", "products", "replenishment", "suppliers", "customers", "users", "roles", "integrations", ...addedWorkspaceResources]);
+const storedWorkspaceResources = new Set(["receipts", "picking", "shipments", "locations", "movements", "inventory", "queries", "users", "products", "replenishment", "suppliers", "customers", "integrations", "audit", "roles", "loading_orders", "operators"]);
+const typedWorkspaceResources = new Set(["receipts", "picking", "shipments", "locations", "inventory", "replenishment", "products", "suppliers", "customers", "integrations", "movements", "queries", "users", "roles", ...addedWorkspaceResources]);
 const getRouteResource = (resource: string | string[]) => Array.isArray(resource) ? resource[0] : resource;
 
 app.get("/api/metrics", requireSession, async (_request, response) => {
   const session = response.locals.session as SessionContext;
-  if (!requirePermission(session, "audit.read")) return response.status(403).json({ message: "Tu rol no puede consultar métricas" });
-  const routes = Object.fromEntries(Array.from(requestMetrics.entries()).map(([route, metric]) => [route, { ...metric, averageMs: metric.count ? Math.round(metric.totalMs / metric.count) : 0 }]));
+  if (!canConfigureInstallation(session)) return response.status(403).json({ message: "Tu rol no puede consultar métricas" });
+  response.setHeader("Cache-Control", "no-store");
   const database = await measureDatabaseHealth();
-  return response.json({ generatedAt: new Date().toISOString(), uptimeSeconds: Math.round(process.uptime()), memory: process.memoryUsage(), database, slowRequestThresholdMs, slowRequests: slowRequests.slice(0, 20), routes });
+  return response.json({ generatedAt: new Date().toISOString(), uptimeSeconds: Math.round(process.uptime()), memory: process.memoryUsage(), database, ...requestPerformance.snapshot(session.installation.id) });
 });
 
 type InstallationInput = {
@@ -302,7 +465,9 @@ const serializeQueryConfiguration = (configuration: Awaited<ReturnType<typeof pr
   name: configuration.name,
   description: configuration.description,
   sqlText: configuration.sqlText,
-  columns: configuration.columns,
+  columns: configuration.resource === "picking" && Array.isArray(configuration.columns)
+    ? configuration.columns.filter((column) => !(column && typeof column === "object" && "key" in column && column.key === "wave"))
+    : configuration.columns,
   filters: configuration.filters,
   parameters: configuration.parameters,
   defaultSort: configuration.defaultSort,
@@ -428,51 +593,35 @@ const recordAuditEvent = async (session: SessionContext, event: { eventType: str
 };
 
 app.post("/api/support/incidents", requireSession, async (request, response) => {
-  const session = response.locals.session as SessionContext;
-  const body = request.body ?? {};
-  const code = typeof body.code === "string" ? body.code.trim().slice(0, 80) : "OPERACION_NO_COMPLETADA";
-  const title = typeof body.title === "string" ? body.title.trim().slice(0, 180) : "Incidencia de operación";
-  const message = typeof body.message === "string" ? body.message.trim().slice(0, 500) : "No se ha podido completar una operación";
-  const technicalMessage = typeof body.technicalMessage === "string" ? body.technicalMessage.trim().slice(0, 500) : "";
-  const userDescription = typeof body.userDescription === "string" ? body.userDescription.trim().slice(0, 1000) : "";
-  const route = typeof body.route === "string" ? body.route.trim().slice(0, 180) : "";
-  const resource = typeof body.resource === "string" ? body.resource.trim().slice(0, 80) : "";
-  const action = typeof body.action === "string" ? body.action.trim().slice(0, 120) : "";
-  const screenshotDataUrl = typeof body.screenshotDataUrl === "string" && body.screenshotDataUrl.length <= 750_000 ? body.screenshotDataUrl : "";
-  const screenshotName = typeof body.screenshotName === "string" ? body.screenshotName.trim().slice(0, 160) : "";
-  if (!message) return response.status(400).json({ message: "El mensaje de la incidencia es obligatorio" });
-  if (typeof body.screenshotDataUrl === "string" && body.screenshotDataUrl.length > 750_000) return response.status(413).json({ message: "La captura supera el límite permitido de 750 KB" });
+  const actor = response.locals.session as SessionContext;
+  const parsed = parseSupportReport(request.body ?? {});
+  if ("error" in parsed) return response.status(parsed.status).json({ message: parsed.error });
+  return response.status(201).json(await saveSupportIncident(prisma, actor, parsed.data, supportWebhookUrl));
+});
 
-  const reference = `INC-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString("hex").toUpperCase()}`;
-  let delivery: "LOCAL" | "EXTERNAL" = "LOCAL";
-  if (supportWebhookUrl) {
-    try {
-      const externalResponse = await fetch(supportWebhookUrl, { method: "POST", headers: { "Content-Type": "application/json", "X-SGA-Incident": reference }, body: JSON.stringify({ reference, code, title, message, technicalMessage, userDescription, route, resource, action, screenshotName: screenshotName || null, screenshotDataUrl: screenshotDataUrl || null, installation: session.installation.name, client: session.client.name, user: session.user.displayName }) });
-      if (externalResponse.ok) delivery = "EXTERNAL";
-    } catch (error) {
-      console.warn(`No se pudo reenviar ${reference} al webhook de soporte`, error);
-    }
-  }
-  await recordAuditEvent(session, {
-    eventType: "SUPPORT",
-    resource: "support",
-    action: "REPORT_INCIDENT",
-    entityId: reference,
-    outcome: "OPEN",
-    details: { reference, code, title, message, technicalMessage: technicalMessage || null, userDescription, route, resource, action, delivery, screenshotAttached: Boolean(screenshotDataUrl), screenshotName: screenshotName || null, screenshotDataUrl: screenshotDataUrl || null },
-  });
-  return response.status(201).json({ reference, delivery, message: delivery === "EXTERNAL" ? "Incidencia enviada a soporte" : "Incidencia guardada en Auditoría. Soporte puede localizarla con esta referencia." });
+app.get("/api/support/incidents/:reference", requireSession, async (request, response) => {
+  const actor = response.locals.session as SessionContext;
+  if (!canConfigureInstallation(actor)) return response.status(403).json({ message: "Tu rol no puede consultar los registros" });
+  const incident = await getSupportIncident(prisma, actor, getRouteResource(request.params.reference));
+  response.setHeader("Cache-Control", "no-store");
+  return incident ? response.json(incident) : response.status(404).json({ message: "Incidencia no encontrada" });
 });
 
 const recordToolRun = async (session: SessionContext, tool: string, input: Prisma.InputJsonValue, output: Prisma.InputJsonValue, status = "COMPLETED", error?: string) => {
   const run = await prisma.toolRun.create({ data: { clientId: session.client.id, installationId: session.installation.id, userId: session.user.id, tool, status, input, output, error, completedAt: new Date() } });
-  await recordAuditEvent(session, { eventType: "TOOL", resource: "tools", action: `TOOL_${tool.toUpperCase()}_${status}`, entityId: run.id, details: { tool, status } });
+  await recordAuditEvent(session, { eventType: "TOOL", resource: "tools", action: `TOOL_${tool.toUpperCase()}_${status}`, outcome: status === "FAILED" ? "ERROR" : "SUCCESS", entityId: run.id, details: { tool, status } });
   return run;
 };
 
 const parseToolResource = (value: unknown) => typeof value === "string" && configurableQueryResources.has(value) ? value : null;
 
-app.post("/api/tools/sql/execute", requireSession, async (request, response) => {
+app.use("/api/tools", requireSession, (_request, response, next) => {
+  const session = response.locals.session as SessionContext;
+  if (!canAccessSystem(session)) return response.status(403).json({ message: "Tu rol no puede acceder a las herramientas del sistema" });
+  next();
+});
+
+app.post("/api/tools/sql/execute", async (request, response) => {
   const session = response.locals.session as SessionContext;
   if (!requirePermission(session, "tools.sql.execute")) return response.status(403).json({ message: "SQL Helper requiere el permiso tools.sql.execute" });
   const resource = parseToolResource(request.body?.resource);
@@ -487,13 +636,14 @@ app.post("/api/tools/sql/execute", requireSession, async (request, response) => 
     await recordToolRun(session, "sql", { resource, sqlText } as Prisma.InputJsonValue, output as Prisma.InputJsonValue);
     return response.json(output);
   } catch (error) {
+    response.locals.logException = captureLogException(error, "No se pudo ejecutar la consulta desde SQL Helper.");
     const message = error instanceof Error ? error.message : "No se pudo ejecutar la consulta";
     await recordToolRun(session, "sql", { resource, sqlText } as Prisma.InputJsonValue, { rowCount: 0 } as Prisma.InputJsonValue, "FAILED", message);
     return response.status(422).json({ message });
   }
 });
 
-app.post("/api/tools/loop/execute", requireSession, async (request, response) => {
+app.post("/api/tools/loop/execute", async (request, response) => {
   const session = response.locals.session as SessionContext;
   const resource = typeof request.body?.resource === "string" ? request.body.resource : "";
   const ids = Array.isArray(request.body?.ids) ? request.body.ids.map(String).slice(0, 100) : [];
@@ -520,7 +670,7 @@ app.post("/api/tools/loop/execute", requireSession, async (request, response) =>
   return response.json({ updated, status: nextStatus });
 });
 
-app.post("/api/tools/updater/publish", requireSession, async (request, response) => {
+app.post("/api/tools/updater/publish", async (request, response) => {
   const session = response.locals.session as SessionContext;
   if (!requirePermission(session, "tools.updater.publish")) return response.status(403).json({ message: "Updater requiere el permiso tools.updater.publish" });
   const version = typeof request.body?.version === "string" ? request.body.version.trim() : "";
@@ -533,7 +683,7 @@ app.post("/api/tools/updater/publish", requireSession, async (request, response)
 
 const parseXmlAttributes = (source: string) => Object.fromEntries(Array.from(source.matchAll(/([a-zA-Z][a-zA-Z0-9_-]*)\s*=\s*["']([^"']*)["']/g)).map((match) => [match[1], match[2]]));
 
-app.post("/api/tools/xml/import", requireSession, async (request, response) => {
+app.post("/api/tools/xml/import", async (request, response) => {
   const session = response.locals.session as SessionContext;
   if (!hasPermission(session, "tools.xml.import")) return response.status(403).json({ message: "Tu rol no puede importar recepciones" });
   const xml = typeof request.body?.xml === "string" ? request.body.xml.trim() : "";
@@ -549,7 +699,7 @@ app.post("/api/tools/xml/import", requireSession, async (request, response) => {
   return response.status(201).json({ receipt: serializePrismaWorkspaceRow(record as unknown as Record<string, unknown>), lineCount: lines.length });
 });
 
-app.get("/api/tools/runs", requireSession, async (request, response) => {
+app.get("/api/tools/runs", async (_request, response) => {
   const session = response.locals.session as SessionContext;
   const runs = await prisma.toolRun.findMany({ where: { installationId: session.installation.id }, orderBy: { createdAt: "desc" }, take: 100 });
   return response.json({ items: runs.map((run) => ({ id: run.id, tool: run.tool, status: run.status, createdAt: run.createdAt, completedAt: run.completedAt, error: run.error })) });
@@ -631,6 +781,7 @@ app.get("/api/page-actions/:resource", requireSession, async (request, response)
   const resource = getRouteResource(request.params.resource);
   if (!workspaceResources.has(resource as WorkspaceResource)) return response.status(404).json({ message: "Módulo no encontrado" });
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource) || !await canViewScreen(prisma, session, resource)) return response.status(403).json({ message: "Tu rol no puede consultar este módulo" });
   const configuration = await prisma.pageActionConfiguration.findUnique({ where: { installationId_resource: { installationId: session.installation.id, resource } } });
   if (!configuration) return response.json({ id: null, resource, installationId: session.installation.id, actions: [], version: 0, updatedByName: null, updatedAt: null });
   return response.json(serializePageActionConfiguration(configuration));
@@ -640,6 +791,7 @@ app.put("/api/page-actions/:resource", requireSession, async (request, response)
   const resource = getRouteResource(request.params.resource);
   if (!workspaceResources.has(resource as WorkspaceResource)) return response.status(404).json({ message: "Módulo no encontrado" });
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource)) return response.status(403).json({ message: "Tu rol no puede acceder a este módulo" });
   if (!requirePermission(session, "configuration.manage")) return response.status(403).json({ message: "Se requiere el permiso configuration.manage para configurar acciones" });
   const parsed = getPageActionsBody(request.body as Record<string, unknown>);
   if (parsed.error) return response.status(400).json({ message: parsed.error });
@@ -657,6 +809,7 @@ app.get("/api/query-configurations/:resource", requireSession, async (request, r
   if (!configurableQueryResources.has(resource)) return response.status(404).json({ message: "Esta sección no admite configuración de consulta" });
 
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource) || !await canViewScreen(prisma, session, resource)) return response.status(403).json({ message: "Tu rol no puede consultar este módulo" });
   const configuration = await prisma.queryConfiguration.findUnique({ where: { installationId_resource: { installationId: session.installation.id, resource } } });
   if (!configuration) return response.status(404).json({ message: "No hay una configuración publicada para esta instalación" });
 
@@ -670,6 +823,7 @@ app.put("/api/query-configurations/:resource", requireSession, async (request, r
   if (!configurableQueryResources.has(resource)) return response.status(404).json({ message: "Esta sección no admite configuración de consulta" });
 
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource)) return response.status(403).json({ message: "Tu rol no puede acceder a este módulo" });
   if (!requirePermission(session, "configuration.manage")) return response.status(403).json({ message: "Se requiere el permiso configuration.manage para configurar consultas" });
 
   const data = getQueryConfigBody(request.body as Record<string, unknown>);
@@ -692,6 +846,7 @@ app.get("/api/query-configurations/:resource/versions", requireSession, async (r
   const resource = getRouteResource(request.params.resource);
   if (!configurableQueryResources.has(resource)) return response.status(404).json({ message: "Esta sección no admite configuración de consulta" });
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource)) return response.status(403).json({ message: "Tu rol no puede acceder a este módulo" });
   if (!requirePermission(session, "configuration.manage")) return response.status(403).json({ message: "Se requiere el permiso configuration.manage para consultar versiones" });
   const configuration = await prisma.queryConfiguration.findUnique({ where: { installationId_resource: { installationId: session.installation.id, resource } } });
   if (!configuration) return response.status(404).json({ message: "No hay una configuración para esta instalación" });
@@ -703,6 +858,7 @@ app.post("/api/query-configurations/:resource/versions/:version/rollback", requi
   const resource = getRouteResource(request.params.resource);
   if (!configurableQueryResources.has(resource)) return response.status(404).json({ message: "Esta sección no admite configuración de consulta" });
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource)) return response.status(403).json({ message: "Tu rol no puede acceder a este módulo" });
   if (!requirePermission(session, "configuration.manage")) return response.status(403).json({ message: "Se requiere el permiso configuration.manage para restaurar consultas" });
   const targetVersion = Number(getRouteResource(request.params.version));
   if (!Number.isInteger(targetVersion) || targetVersion < 1) return response.status(400).json({ message: "La versión indicada no es válida" });
@@ -724,6 +880,7 @@ app.post("/api/query-configurations/:resource/publish", requireSession, async (r
   if (!configurableQueryResources.has(resource)) return response.status(404).json({ message: "Esta sección no admite configuración de consulta" });
 
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource)) return response.status(403).json({ message: "Tu rol no puede acceder a este módulo" });
   if (!requirePermission(session, "configuration.manage")) return response.status(403).json({ message: "Se requiere el permiso configuration.manage para publicar consultas" });
 
   const draft = await prisma.queryConfiguration.findUnique({ where: { installationId_resource: { installationId: session.installation.id, resource } } });
@@ -755,9 +912,9 @@ const parseWorkspaceRecordBody = (body: Record<string, unknown>) => {
 };
 
 const canAccessWorkspaceResource = (resource: string, session: SessionContext) =>
-  resource === "integrations" ? requirePermission(session, "integrations.execute") :
+  canAccessSystemResource(session, resource) && (resource === "integrations" ? requirePermission(session, "integrations.execute") :
     resource === "users" || resource === "roles" ? requirePermission(session, "users.manage") :
-      hasPermission(session, "workspace.operate");
+      hasPermission(session, "workspace.operate"));
 
 const typedText = (payload: Record<string, unknown>, key: string, fallback: string | null = null) => typeof payload[key] === "string" && payload[key].trim() ? payload[key].trim() : fallback;
 const typedInteger = (payload: Record<string, unknown>, key: string, fallback = 0) => Number.isFinite(Number(payload[key])) ? Math.trunc(Number(payload[key])) : fallback;
@@ -771,8 +928,12 @@ const typedDate = (payload: Record<string, unknown>, key: string) => {
 
 const createTypedWorkspaceRecord = async (transaction: Prisma.TransactionClient, session: SessionContext, resource: string, id: string, payload: Record<string, unknown>, reference: string) => {
   let record: Record<string, unknown>;
-  if (resource === "receipts") record = await transaction.receipt.create({ data: { id, installationId: session.installation.id, reference, supplier: typedText(payload, "supplier", "Proveedor no indicado") ?? "Proveedor no indicado", supplierDocument: typedText(payload, "supplierDocument"), purchaseOrder: typedText(payload, "purchaseOrder"), arrivalDate: typedDate(payload, "arrivalDate"), scheduledDate: typedDate(payload, "scheduledDate"), dock: typedText(payload, "dock"), carrier: typedText(payload, "carrier"), warehouse: typedText(payload, "warehouse"), lines: typedInteger(payload, "lines"), units: typedInteger(payload, "units"), priority: typedText(payload, "priority", "Normal") ?? "Normal", status: typedText(payload, "status", "Pendiente") ?? "Pendiente", receiver: typedText(payload, "receiver"), qualityCheck: typedText(payload, "qualityCheck", "Pendiente"), createdAt: typedDate(payload, "createdAt") ?? new Date(), notes: typedText(payload, "notes") } }) as unknown as Record<string, unknown>;
-  else if (resource === "picking") record = await transaction.pickingTask.create({ data: { id, installationId: session.installation.id, reference, wave: typedText(payload, "wave"), orderNumber: typedText(payload, "order"), customer: typedText(payload, "customer"), route: typedText(payload, "route"), priority: typedText(payload, "priority", "Normal") ?? "Normal", zone: typedText(payload, "zone"), lines: typedInteger(payload, "lines"), units: typedInteger(payload, "units"), progress: Math.min(100, Math.max(0, typedInteger(payload, "progress"))), picker: typedText(payload, "picker", "Sin asignar"), status: typedText(payload, "status", "Pendiente") ?? "Pendiente", createdAt: typedDate(payload, "createdAt") ?? new Date(), dueAt: typedDate(payload, "dueAt"), startedAt: typedDate(payload, "startedAt"), carrier: typedText(payload, "carrier"), observations: typedText(payload, "observations") } }) as unknown as Record<string, unknown>;
+  if (resource === "operators") {
+    record = await transaction.warehouseOperator.create({ data: { id, installationId: session.installation.id, code: reference, name: typedText(payload, "name") ?? reference, shift: typedText(payload, "shift"), zone: typedText(payload, "zone"), status: typedText(payload, "status") ?? "Activo" } });
+  } else if (resource === "loading_orders") {
+    record = await transaction.truckLoadingOrder.create({ data: { id, installationId: session.installation.id, reference, orderNumber: typedText(payload, "order"), vehicle: typedText(payload, "vehicle"), dock: typedText(payload, "dock"), carrier: typedText(payload, "carrier"), scheduledAt: typedDate(payload, "scheduledAt"), packages: Math.max(0, typedInteger(payload, "packages")), status: typedText(payload, "status") ?? "Pendiente", observations: typedText(payload, "observations") } });
+  } else if (resource === "receipts") record = await transaction.receipt.create({ data: { id, installationId: session.installation.id, reference, supplier: typedText(payload, "supplier", "Proveedor no indicado") ?? "Proveedor no indicado", supplierDocument: typedText(payload, "supplierDocument"), purchaseOrder: typedText(payload, "purchaseOrder"), arrivalDate: typedDate(payload, "arrivalDate"), scheduledDate: typedDate(payload, "scheduledDate"), dock: typedText(payload, "dock"), carrier: typedText(payload, "carrier"), warehouse: typedText(payload, "warehouse"), lines: typedInteger(payload, "lines"), units: typedInteger(payload, "units"), priority: typedText(payload, "priority", "Normal") ?? "Normal", status: typedText(payload, "status", "Pendiente") ?? "Pendiente", receiver: typedText(payload, "receiver"), qualityCheck: typedText(payload, "qualityCheck", "Pendiente"), createdAt: typedDate(payload, "createdAt") ?? new Date(), notes: typedText(payload, "notes") } }) as unknown as Record<string, unknown>;
+  else if (resource === "picking") record = await transaction.pickingTask.create({ data: { id, installationId: session.installation.id, reference, orderNumber: typedText(payload, "order"), customer: typedText(payload, "customer"), route: typedText(payload, "route"), priority: typedText(payload, "priority", "Normal") ?? "Normal", zone: typedText(payload, "zone"), lines: typedInteger(payload, "lines"), units: typedInteger(payload, "units"), progress: Math.min(100, Math.max(0, typedInteger(payload, "progress"))), picker: typedText(payload, "picker", "Sin asignar"), status: typedText(payload, "status", "Pendiente") ?? "Pendiente", createdAt: typedDate(payload, "createdAt") ?? new Date(), dueAt: typedDate(payload, "dueAt"), startedAt: typedDate(payload, "startedAt"), carrier: typedText(payload, "carrier"), observations: typedText(payload, "observations") } }) as unknown as Record<string, unknown>;
   else if (resource === "shipments") record = await transaction.shipment.create({ data: { id, installationId: session.installation.id, reference, orderNumber: typedText(payload, "order"), customer: typedText(payload, "customer"), shippingDate: typedDate(payload, "shippingDate"), dock: typedText(payload, "dock"), route: typedText(payload, "route"), carrier: typedText(payload, "carrier"), tracking: typedText(payload, "tracking"), packages: typedInteger(payload, "packages"), units: typedInteger(payload, "units"), weightKg: typedFloat(payload, "weightKg"), status: typedText(payload, "status", "Preparando") ?? "Preparando", operator: typedText(payload, "operator"), service: typedText(payload, "service", "Estándar"), createdAt: typedDate(payload, "createdAt") ?? new Date(), notes: typedText(payload, "notes") } }) as unknown as Record<string, unknown>;
   else if (resource === "locations") record = await transaction.location.create({ data: { id, installationId: session.installation.id, code: reference, warehouse: typedText(payload, "warehouse"), zone: typedText(payload, "zone"), type: typedText(payload, "type", "Estantería"), aisle: typedText(payload, "aisle"), bay: typedText(payload, "bay"), level: typedInteger(payload, "level", 1), position: typedText(payload, "position"), capacity: typedInteger(payload, "capacity"), occupied: typedInteger(payload, "occupied"), utilization: Math.min(100, Math.max(0, typedInteger(payload, "utilization"))), status: typedText(payload, "status", "Disponible") ?? "Disponible", restriction: typedText(payload, "restriction"), lastInventory: typedDate(payload, "lastInventory"), updatedBy: session.user.displayName } }) as unknown as Record<string, unknown>;
   else if (resource === "inventory") record = await transaction.inventoryCount.create({ data: { id, installationId: session.installation.id, reference, cycle: typedText(payload, "cycle"), zone: typedText(payload, "zone"), location: typedText(payload, "location"), sku: typedText(payload, "sku"), description: typedText(payload, "description"), lot: typedText(payload, "lot"), expected: typedInteger(payload, "expected"), counted: typedInteger(payload, "counted"), difference: typedInteger(payload, "difference"), status: typedText(payload, "status", "Pendiente") ?? "Pendiente", counter: typedText(payload, "counter", session.user.displayName), countedAt: typedDate(payload, "countedAt"), recheck: typedText(payload, "recheck"), approvedBy: typedText(payload, "approvedBy"), lastCount: typedDate(payload, "lastCount"), notes: typedText(payload, "notes") } }) as unknown as Record<string, unknown>;
@@ -812,12 +973,21 @@ const createTypedWorkspaceRecord = async (transaction: Prisma.TransactionClient,
 
 const updateTypedWorkspaceRecord = async (transaction: Prisma.TransactionClient, session: SessionContext, resource: string, id: string, payload: Record<string, unknown>) => {
   const status = typedText(payload, "status");
+  const where = { id, installationId: session.installation.id };
+  if (resource === "operators") {
+    const current = await transaction.warehouseOperator.findFirst({ where });
+    return current && transaction.warehouseOperator.update({ where, data: { name: typedText(payload, "name") ?? current.name, status: status ?? current.status, shift: "shift" in payload ? typedText(payload, "shift") : undefined, zone: "zone" in payload ? typedText(payload, "zone") : undefined } });
+  }
+  if (resource === "loading_orders") {
+    const current = await transaction.truckLoadingOrder.findFirst({ where });
+    return current && transaction.truckLoadingOrder.update({ where, data: { status: status ?? current.status, orderNumber: "order" in payload ? typedText(payload, "order") : undefined, vehicle: "vehicle" in payload ? typedText(payload, "vehicle") : undefined, dock: "dock" in payload ? typedText(payload, "dock") : undefined, carrier: "carrier" in payload ? typedText(payload, "carrier") : undefined, scheduledAt: "scheduledAt" in payload ? typedDate(payload, "scheduledAt") : undefined, observations: "observations" in payload ? typedText(payload, "observations") : undefined, packages: Math.max(0, typedInteger(payload, "packages", current.packages)) } });
+  }
   if (resource === "receipts") { const current = await transaction.receipt.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.receipt.update({ where: { id }, data: { status: status ?? current.status, qualityCheck: typedText(payload, "qualityCheck") ?? current.qualityCheck, notes: typedText(payload, "notes") ?? current.notes } }) : null; }
-  if (resource === "picking") { const current = await transaction.pickingTask.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.pickingTask.update({ where: { id }, data: { status: status ?? current.status, picker: typedText(payload, "picker") ?? current.picker, progress: Math.min(100, Math.max(0, typedInteger(payload, "progress", current.progress))), observations: typedText(payload, "observations") ?? current.observations } }) : null; }
+  if (resource === "picking") { const current = await transaction.pickingTask.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.pickingTask.update({ where: { id }, data: { status: status ?? current.status, picker: typedText(payload, "picker") ?? current.picker, progress: Math.min(100, Math.max(0, typedInteger(payload, "progress", current.progress))), startedAt: typedDate(payload, "startedAt") ?? current.startedAt, observations: typedText(payload, "observations") ?? current.observations } }) : null; }
   if (resource === "shipments") { const current = await transaction.shipment.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.shipment.update({ where: { id }, data: { status: status ?? current.status, dock: typedText(payload, "dock") ?? current.dock, notes: typedText(payload, "notes") ?? current.notes } }) : null; }
-  if (resource === "locations") { const current = await transaction.location.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.location.update({ where: { id }, data: { status: status ?? current.status, capacity: typedInteger(payload, "capacity", current.capacity), occupied: typedInteger(payload, "occupied", current.occupied), utilization: Math.min(100, Math.max(0, typedInteger(payload, "utilization", current.utilization))), updatedBy: session.user.displayName } }) : null; }
+  if (resource === "locations") { const current = await transaction.location.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.location.update({ where: { id }, data: { status: status ?? current.status, warehouse: "warehouse" in payload ? typedText(payload, "warehouse") : undefined, zone: "zone" in payload ? typedText(payload, "zone") : undefined, type: "type" in payload ? typedText(payload, "type") : undefined, capacity: typedInteger(payload, "capacity", current.capacity), occupied: typedInteger(payload, "occupied", current.occupied), utilization: Math.min(100, Math.max(0, typedInteger(payload, "utilization", current.utilization))), updatedBy: session.user.displayName } }) : null; }
   if (resource === "inventory") { const current = await transaction.inventoryCount.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.inventoryCount.update({ where: { id }, data: { status: status ?? current.status, counted: typedInteger(payload, "counted", current.counted), difference: typedInteger(payload, "difference", current.difference), counter: typedText(payload, "counter") ?? current.counter, notes: typedText(payload, "notes") ?? current.notes } }) : null; }
-  if (resource === "products") { const current = await transaction.product.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.product.update({ where: { id }, data: { status: status ?? current.status, active: typedText(payload, "active") ?? current.active, description: typedText(payload, "description") ?? current.description, updatedBy: session.user.displayName } }) : null; }
+  if (resource === "products") { const current = await transaction.product.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.product.update({ where: { id }, data: { status: status ?? current.status, active: typedText(payload, "active") ?? current.active, description: typedText(payload, "description") ?? current.description, family: "family" in payload ? typedText(payload, "family") : undefined, unit: "unit" in payload ? typedText(payload, "unit") : undefined, minStock: Math.max(0, typedInteger(payload, "minStock", current.minStock)), updatedBy: session.user.displayName } }) : null; }
   if (resource === "suppliers") { const current = await transaction.supplier.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.supplier.update({ where: { id }, data: { status: status ?? current.status, active: typedText(payload, "active") ?? current.active, name: typedText(payload, "name") ?? current.name, email: typedText(payload, "email") ?? current.email } }) : null; }
   if (resource === "customers") { const current = await transaction.customer.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.customer.update({ where: { id }, data: { status: status ?? current.status, active: typedText(payload, "active") ?? current.active, name: typedText(payload, "name") ?? current.name, email: typedText(payload, "email") ?? current.email } }) : null; }
   if (resource === "movements") { const current = await transaction.movementRecord.findFirst({ where: { id, installationId: session.installation.id } }); return current ? transaction.movementRecord.update({ where: { id }, data: { status: status ?? current.status, observations: typedText(payload, "observations") ?? current.observations, confirmedAt: status === "Confirmado" ? new Date() : current.confirmedAt } }) : null; }
@@ -859,13 +1029,17 @@ const updateTypedWorkspaceRecord = async (transaction: Prisma.TransactionClient,
 
 app.post("/api/workspace/:resource", requireSession, async (request, response) => {
   const resource = getRouteResource(request.params.resource);
+  if (resource === "equipment") return response.status(403).json({ message: "Recursos es un catálogo de solo lectura" });
   if (!workspaceResources.has(resource as WorkspaceResource) || !storedWorkspaceResources.has(resource)) return response.status(404).json({ message: "Este módulo no admite altas en esta versión" });
   const session = response.locals.session as SessionContext;
-  if (!canAccessWorkspaceResource(resource, session)) return response.status(403).json({ message: "Tu rol no puede crear registros en este módulo" });
+  if (!canAccessWorkspaceResource(resource, session) || !await canViewScreen(prisma, session, resource)) return response.status(403).json({ message: "Tu rol no puede crear registros en este módulo" });
   const parsed = parseWorkspaceRecordBody(request.body as Record<string, unknown>);
   if (parsed.error) return response.status(400).json({ message: parsed.error });
   const reference = typeof parsed.payload.reference === "string" ? parsed.payload.reference.trim() : typeof parsed.payload.code === "string" ? parsed.payload.code.trim() : typeof parsed.payload.sku === "string" ? parsed.payload.sku.trim() : typeof parsed.payload.username === "string" ? parsed.payload.username.trim() : typeof parsed.payload.key === "string" ? parsed.payload.key.trim() : "";
   if (!reference) return response.status(400).json({ message: "El registro necesita una referencia o código" });
+  if (resource === "picking" && !typedText(parsed.payload, "order")) {
+    return response.status(400).json({ message: "Indica el pedido que quieres preparar" });
+  }
   const id = `${resource}-${randomBytes(8).toString("hex")}`;
   const payload: Record<string, unknown> = { ...parsed.payload, id };
   const record = await prisma.$transaction(async (transaction) => {
@@ -880,9 +1054,10 @@ app.post("/api/workspace/:resource", requireSession, async (request, response) =
 app.patch("/api/workspace/:resource/:id", requireSession, async (request, response) => {
   const resource = getRouteResource(request.params.resource);
   const id = getRouteResource(request.params.id);
+  if (resource === "equipment") return response.status(403).json({ message: "Recursos es un catálogo de solo lectura" });
   if (!workspaceResources.has(resource as WorkspaceResource) || !storedWorkspaceResources.has(resource)) return response.status(404).json({ message: "Este módulo no admite edición en esta versión" });
   const session = response.locals.session as SessionContext;
-  if (!canAccessWorkspaceResource(resource, session)) return response.status(403).json({ message: "Tu rol no puede editar registros en este módulo" });
+  if (!canAccessWorkspaceResource(resource, session) || !await canViewScreen(prisma, session, resource)) return response.status(403).json({ message: "Tu rol no puede editar registros en este módulo" });
   const parsed = parseWorkspaceRecordBody(request.body as Record<string, unknown>);
   if (parsed.error) return response.status(400).json({ message: parsed.error });
   if (typedWorkspaceResources.has(resource)) {
@@ -956,7 +1131,7 @@ const serializeStockItem = (item: {
 
 app.post("/api/stock/movements", requireSession, async (request, response) => {
   const session = response.locals.session as SessionContext;
-  if (!hasPermission(session, "workspace.operate")) return response.status(403).json({ message: "Tu rol no puede registrar movimientos de stock" });
+  if (!hasPermission(session, "workspace.operate") || !await canViewScreen(prisma, session, "stock")) return response.status(403).json({ message: "Tu rol no puede registrar movimientos de stock" });
 
   const body = request.body as Record<string, unknown>;
   const sku = typeof body.sku === "string" ? body.sku.trim() : "";
@@ -968,19 +1143,48 @@ app.post("/api/stock/movements", requireSession, async (request, response) => {
     return response.status(400).json({ message: "SKU, tipo, cantidad positiva y motivo son obligatorios" });
   }
 
-  const item = await prisma.stockItem.findFirst({ where: { installationId: session.installation.id, sku, ...(lot ? { lot } : {}) } });
+  const stockItemId = typeof body.stockItemId === "string" ? body.stockItemId : undefined;
+  const candidates = await prisma.stockItem.findMany({ where: { id: stockItemId, installationId: session.installation.id, sku, ...(lot ? { lot } : {}) }, take: 2 });
+  if (candidates.length > 1) return response.status(409).json({ message: "Hay varias ubicaciones para este artículo. Selecciona la fila que quieres regularizar." });
+  const [item] = candidates;
   if (!item) return response.status(404).json({ message: "No se encontró el artículo en esta instalación" });
   const delta = type === "IN" ? quantity : -quantity;
-  if (item.available + delta < 0 || item.quantity + delta < 0) return response.status(409).json({ message: "La salida supera las existencias disponibles" });
-
   const result = await prisma.$transaction(async (transaction) => {
-    const updated = await transaction.stockItem.update({ where: { id: item.id }, data: { quantity: { increment: delta }, available: { increment: delta }, lastMovement: new Date(), updatedBy: session.user.displayName } });
+    const adjusted = await transaction.stockItem.updateMany({ where: { id: item.id, ...(delta < 0 ? { available: { gte: quantity }, quantity: { gte: quantity } } : {}) }, data: { quantity: { increment: delta }, available: { increment: delta }, lastMovement: new Date(), updatedBy: session.user.displayName } });
+    if (!adjusted.count) return null;
+    const updated = await transaction.stockItem.findUniqueOrThrow({ where: { id: item.id } });
     const movement = await transaction.stockMovement.create({ data: { installationId: session.installation.id, stockItemId: item.id, userId: session.user.id, type, quantity, reason, origin: typeof body.origin === "string" ? body.origin.trim() || null : null, destination: typeof body.destination === "string" ? body.destination.trim() || null : null, sourceDocument: typeof body.sourceDocument === "string" ? body.sourceDocument.trim() || null : null } });
     await transaction.auditEvent.create({ data: { clientId: session.client.id, installationId: session.installation.id, userId: session.user.id, eventType: "OPERATION", resource: "stock", action: "STOCK_MOVEMENT", entityId: movement.id, details: { sku: item.sku, lot: item.lot, type, quantity, reason } } });
     return { updated, movement };
   });
 
+  if (!result) return response.status(400).json({ message: "La salida supera las existencias disponibles" });
   return response.status(201).json({ movement: result.movement, stock: serializeStockItem(result.updated) });
+});
+
+const shipmentCountPath = "/api/shipments/:shipmentId";
+app.use(shipmentCountPath, (_request, response, next) => {
+  response.locals.performanceRoutePrefix = shipmentCountPath;
+  next();
+}, createShipmentCountRouter(prisma, requireSession));
+
+app.delete("/api/workspace/locations/:id", requireSession, async (request, response) => {
+  const session = response.locals.session as SessionContext;
+  if (!hasPermission(session, "workspace.operate") || !await canViewScreen(prisma, session, "locations")) return response.status(403).json({ message: "Tu rol no puede eliminar ubicaciones" });
+  const where = { id: getRouteResource(request.params.id), installationId: session.installation.id };
+  const result = await prisma.$transaction(async (transaction) => {
+    const location = await transaction.location.findFirst({ where, select: { code: true, occupied: true } });
+    if (!location) return "missing";
+    const stock = await transaction.stockItem.findFirst({ where: { installationId: where.installationId, position: location.code, OR: [{ quantity: { gt: 0 } }, { reserved: { gt: 0 } }] }, select: { id: true } });
+    if (stock || location.occupied > 0) return "occupied";
+    const deleted = await transaction.location.deleteMany({ where: { ...where, occupied: 0 } });
+    if (!deleted.count) return "missing";
+    await transaction.auditEvent.create({ data: { clientId: session.client.id, installationId: where.installationId, userId: session.user.id, eventType: "SENSITIVE_DELETE", resource: "locations", action: "LOCATION_DELETED", entityId: where.id } });
+    return "deleted";
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  if (result === "occupied") return response.status(409).json({ message: "La ubicación tiene stock, reservas u ocupación registrada" });
+  if (result === "missing") return response.status(404).json({ message: "Ubicación no encontrada" });
+  return response.status(204).send();
 });
 
 const serializeAuditEvent = (event: { id: string; eventType: string; resource: string; action: string; entityId: string | null; details: unknown; outcome: string; ipAddress: string | null; createdAt: Date; userId: string | null }, installation: string) => ({
@@ -1041,39 +1245,54 @@ const getTypedWorkspaceRows = async (resource: string, installationId: string) =
   if (resource === "roles") return rows.map(serializeRole);
   return rows.map((row) => {
     const shaped = resource === "picking" ? { ...row, order: row.orderNumber, progress: `${row.progress}%` } :
-      resource === "shipments" ? { ...row, order: row.orderNumber } :
+      resource === "shipments" || resource === "loading_orders" ? { ...row, order: row.orderNumber } :
         resource === "locations" ? { ...row, utilization: `${row.utilization}%` } :
           resource === "integrations" ? { ...row, installation: row.installationCode } : row;
     return serializePrismaWorkspaceRow(shaped);
   });
 };
 
+app.get("/api/workspace/:resource/:id", requireSession, async (request, response) => {
+  const resource = getRouteResource(request.params.resource);
+  const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource) || !await canViewScreen(prisma, session, resource)) return response.status(403).json({ message: "Tu rol no puede consultar este módulo" });
+  const row = await workspaceRepository.findEditableRecord(resource, session.installation.id, getRouteResource(request.params.id));
+  if (!row) return response.status(404).json({ message: "Registro no encontrado en esta instalación" });
+  return response.json(serializePrismaWorkspaceRow(resource === "loading_orders" ? { ...row, order: row.orderNumber } : row));
+});
+
 app.get("/api/workspace/:resource", requireSession, async (request, response) => {
   const resource = request.params.resource as WorkspaceResource;
   if (!workspaceResources.has(resource)) return response.status(404).json({ message: "Módulo no encontrado" });
 
   const session = response.locals.session as SessionContext;
+  if (!canAccessSystemResource(session, resource) || !await canViewScreen(prisma, session, resource)) return response.status(403).json({ message: "Tu rol no puede consultar este módulo" });
   if (["installations", "users", "roles"].includes(resource) && !requirePermission(session, "users.manage")) return response.status(403).json({ message: "Tu rol no puede consultar este módulo" });
   if (resource === "integrations" && !requirePermission(session, "integrations.execute")) return response.status(403).json({ message: "Tu rol no puede consultar este módulo" });
 
+  const focus = String(request.query.focus ?? "");
+  const stockBelowMinimum = resource === "stock" && focus === "bajo-minimo";
   const auditRows = resource === "audit" ? await prisma.auditEvent.findMany({ where: { installationId: session.installation.id }, orderBy: { createdAt: "desc" }, take: 500 }) : [];
   const installationRows = resource === "installations" ? await prisma.installation.findMany({ where: { clientId: session.client.id }, orderBy: { code: "asc" }, include: { _count: { select: { warehouses: true, assignments: true } } } }) : [];
   const typedRows = typedWorkspaceResources.has(resource) ? await getTypedWorkspaceRows(resource, session.installation.id) : [];
   const storedRows = storedWorkspaceResources.has(resource) && !typedWorkspaceResources.has(resource) ? await prisma.workspaceRecord.findMany({ where: { installationId: session.installation.id, resource }, orderBy: { updatedAt: "desc" } }) : [];
   const queryConfiguration = configurableQueryResources.has(resource) ? await prisma.queryConfiguration.findUnique({ where: { installationId_resource: { installationId: session.installation.id, resource } } }) : null;
   let allRows: SerializedWorkspaceRow[];
-  if (resource === "stock" && queryConfiguration?.status === "PUBLISHED") {
+  // El acceso desde el indicador necesita incluir también las existencias sin disponibilidad.
+  if (resource === "stock" && !stockBelowMinimum && queryConfiguration?.status === "PUBLISHED") {
     try {
       allRows = await executeConfiguredStockQuery(session, queryConfiguration.sqlText);
     } catch (error) {
-      console.error("No se pudo ejecutar la consulta publicada de Stock", error);
+      response.locals.logException = captureLogException(error, "No se pudo ejecutar la consulta publicada de Stock.");
+      console.error("No se pudo ejecutar la consulta publicada de Stock");
       return response.status(422).json({ message: "La consulta publicada de Stock no se puede ejecutar. Revisa su SQL y parámetros." });
     }
   } else if (resource !== "stock" && queryConfiguration?.status === "PUBLISHED") {
     try {
       allRows = await executeConfiguredWorkspaceQuery(session, resource, queryConfiguration.sqlText);
     } catch (error) {
-      console.error(`No se pudo ejecutar la consulta publicada de ${resource}`, error);
+      response.locals.logException = captureLogException(error, "No se pudo ejecutar la consulta publicada del módulo.");
+      console.error(`No se pudo ejecutar la consulta publicada de ${resource}`);
       return response.status(422).json({ message: `La consulta publicada de ${resource} no se puede ejecutar. Revisa su SQL y parámetros.` });
     }
   } else if (resource === "stock") {
@@ -1089,17 +1308,24 @@ app.get("/api/workspace/:resource", requireSession, async (request, response) =>
   } else {
     allRows = getWorkspaceRows(resource);
   }
+  if (resource === "picking") {
+    allRows = allRows.map(({ wave: _legacyWave, ...row }) => row);
+  }
   const search = String(request.query.search ?? "").trim().toLowerCase();
   const status = String(request.query.status ?? "all");
   const page = Math.max(1, Number(request.query.page ?? 1));
   const pageSize = Math.min(100, Math.max(10, Number(request.query.pageSize ?? 35)));
   const sortBy = String(request.query.sortBy ?? "");
   const sortDir = request.query.sortDir === "desc" ? -1 : 1;
+  const dashboardFilter = await getDashboardRowFilter(prisma, session.installation.id, resource, focus);
 
   const filteredRows = allRows.filter((row) => {
     const matchesSearch = !search || Object.values(row).some((value) => String(value ?? "").toLowerCase().includes(search));
     const matchesStatus = status === "all" || String(row.status ?? "") === status;
-    return matchesSearch && matchesStatus;
+    const matchesStockMinimum = !stockBelowMinimum || (
+      typeof row.available === "number" && typeof row.minimum === "number" && row.available < row.minimum
+    );
+    return matchesSearch && matchesStatus && matchesStockMinimum && (!dashboardFilter || dashboardFilter(row));
   });
 
   if (sortBy) {
@@ -1111,6 +1337,19 @@ app.get("/api/workspace/:resource", requireSession, async (request, response) =>
   const safePage = Math.min(page, totalPages);
   const start = (safePage - 1) * pageSize;
   return response.json({ resource, items: filteredRows.slice(start, start + pageSize), total, page: safePage, pageSize, totalPages, generatedRows: allRows.length, availableStatuses: Array.from(new Set(allRows.map((row) => String((row as Record<string, unknown>).status ?? "")).filter(Boolean))) });
+});
+
+app.use((error: unknown, _request: Request, response: Response, next: NextFunction) => {
+  response.locals.logException = captureLogException(error, "Excepción al procesar la solicitud.");
+  if (response.headersSent) return next(error);
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === "P2002") return response.status(409).json({ message: "Ya existe un registro con esa referencia o código" });
+    if (error.code === "P2034") return response.status(409).json({ message: "Hay cambios concurrentes. Actualiza la pantalla y vuelve a intentarlo." });
+  }
+  const status = error && typeof error === "object" && "status" in error ? error.status : null;
+  if (status === 400 || status === 413) return response.status(status).json({ message: "La solicitud no es válida o supera el tamaño permitido" });
+  console.error("Error al procesar una solicitud de Almacén SGA");
+  return response.status(500).json({ message: "No se pudo completar la operación" });
 });
 
 const server = process.env.NODE_ENV === "test" ? null : app.listen(port, () => console.log(`Almacén SGA API escuchando en el puerto ${port}`));

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+git diff --cached --check
+if ! command -v npm >/dev/null 2>&1; then
+  printf '%s\n' 'No se encontró npm. Instala Node.js 22 y ejecuta npm ci antes de hacer commit.' >&2
+  exit 1
+fi
+
+npm run check

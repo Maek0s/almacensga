@@ -1,102 +1,202 @@
-import { useState, type FormEvent } from "react";
-import { ArrowRight, BriefcaseBusiness, Code2, Crown, Eye, EyeOff, Factory, LockKeyhole, MapPin, ShieldCheck, UserRound, type LucideIcon } from "lucide-react";
-import { login, sessionStorageKey, type AuthSession } from "./auth";
+import { useEffect, useState, type FormEvent } from "react";
+import { ArrowRight, BriefcaseBusiness, ChevronDown, Code2, Eye, EyeOff, LockKeyhole, MapPin, PackageOpen, Settings2, UserRound } from "lucide-react";
+import { version as appVersion } from "../../../package.json";
+import type { AppEnvironment } from "./api";
+import { fetchLoginInstallations, login, sessionStorageKey, type AuthSession, type LoginInstallation } from "./auth";
+import { RumboLogo } from "./BrandMark";
 import { LanguageSelector, useI18n } from "./i18n";
+import "./rumbo-login.css";
 
-type LoginPageProps = { onLogin: (session: AuthSession) => void };
+const demoRoles = [
+  { key: "warehouse-manager", label: "Gestor de almacén", icon: BriefcaseBusiness },
+  { key: "developer", label: "Developer", icon: Code2 },
+  { key: "product-owner", label: "Implantador", icon: Settings2 },
+] as const;
 
-const demoRoles: Array<{ key: string; label: string; description: string; username: string; password: string; icon: LucideIcon; iconClass: string }> = [
-  { key: "warehouse-manager", label: "Gestor de almacén", description: "Operativa diaria", username: "jgarcia", password: "demo123", icon: BriefcaseBusiness, iconClass: "bg-blue-100 text-blue-700" },
-  { key: "developer", label: "Developer", description: "Configuración y herramientas", username: "adev", password: "demo123", icon: Code2, iconClass: "bg-violet-100 text-violet-700" },
-  { key: "product-owner", label: "Product Owner", description: "Producto y permisos", username: "powner", password: "demo123", icon: Crown, iconClass: "bg-amber-100 text-amber-700" },
-];
+type DemoRole = typeof demoRoles[number]["key"];
+const demoUsers = new Map<string, Record<DemoRole, string>>([
+  ["nortelog", { "warehouse-manager": "jgarcia", developer: "adev", "product-owner": "powner" }],
+  ["nebula-cargo", { "warehouse-manager": "nebula-gestor", developer: "nebula-dev", "product-owner": "nebula-implantador" }],
+]);
 
-export function LoginPage({ onLogin }: LoginPageProps) {
+const environments = [
+  { key: "demo", label: "DEMO" },
+  { key: "development", label: "Desarrollo" },
+] as const;
+
+const clientLogos = new Map([["nortelog", "nortelog-demo-logo.png"]]);
+
+function ClientBrand({ client }: { client?: LoginInstallation["client"] }) {
+  const logo = client?.logoKey ? clientLogos.get(client.logoKey) : undefined;
+  return <div className="rumbo-client-brand">
+    {client?.logoKey === "nebula-cargo" ? (
+      <span className="rumbo-nebula-logo" role="img" aria-label={client.name}>
+        <span className="rumbo-nebula-symbol" aria-hidden="true"><PackageOpen size={33} strokeWidth={1.65} /></span>
+        <span className="rumbo-nebula-name" aria-hidden="true">nébula<span>cargo</span></span>
+      </span>
+    ) : logo && client ? <img src={`${import.meta.env.BASE_URL}${logo}`} alt={client.name} width={2172} height={724} /> : client && <span>{client.name}</span>}
+  </div>;
+}
+
+export function LoginPage({ onLogin }: { onLogin: (session: AuthSession) => void }) {
   const { t } = useI18n();
-  const [username, setUsername] = useState("jgarcia");
+  const [environment, setEnvironment] = useState<AppEnvironment>("demo");
+  const [installations, setInstallations] = useState<LoginInstallation[]>([]);
+  const [installationId, setInstallationId] = useState("");
+  const [loadingSites, setLoadingSites] = useState(true);
+  const [sitesError, setSitesError] = useState("");
+  const [siteRetry, setSiteRetry] = useState(0);
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [selectedRole, setSelectedRole] = useState("");
+  const [selectedRole, setSelectedRole] = useState<DemoRole | "">("");
+  const client = installations.find((installation) => installation.id === installationId)?.client;
+  const demoUsernames = client?.logoKey ? demoUsers.get(client.logoKey) : undefined;
 
-  const selectDemoRole = (role: (typeof demoRoles)[number]) => {
-    setUsername(role.username);
-    setPassword(role.password);
-    setSelectedRole(role.key);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchLoginInstallations(environment, controller.signal)
+      .then((sites) => {
+        if (controller.signal.aborted) return;
+        setInstallations(sites);
+        setInstallationId(sites[0]?.id ?? "");
+        if (!sites.length) setSitesError("No hay instalaciones disponibles en este entorno.");
+      })
+      .catch(() => { if (!controller.signal.aborted) setSitesError("No se pudieron cargar las instalaciones."); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingSites(false); });
+    return () => controller.abort();
+  }, [environment, siteRetry]);
+
+  function clearDemoCredentials() {
+    if (!selectedRole) return;
+    setSelectedRole("");
+    setUsername("");
+    setPassword("");
+  }
+
+  function chooseInstallation(next: string) {
+    const nextClient = installations.find((installation) => installation.id === next)?.client;
+    if (nextClient?.logoKey !== client?.logoKey) clearDemoCredentials();
+    setInstallationId(next);
     setError("");
-  };
+  }
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  function chooseEnvironment(next: AppEnvironment) {
+    if (next === environment) return;
+    clearDemoCredentials();
+    setEnvironment(next);
+    setInstallations([]);
+    setInstallationId("");
+    setLoadingSites(true);
+    setSitesError("");
+    setError("");
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError("");
+    if (!installationId || loadingSites || loading) return;
     setLoading(true);
+    setError("");
     try {
-      const session = await login(username.trim(), password);
+      const session = await login(username.trim(), password, environment, installationId);
       sessionStorage.setItem(sessionStorageKey, JSON.stringify(session));
       onLogin(session);
     } catch (loginError) {
-      setError(loginError instanceof Error ? loginError.message : "No se pudo iniciar sesión");
+      setError(loginError instanceof Error ? loginError.message : t("No se pudo iniciar sesión"));
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   return (
-    <main className="min-h-screen bg-[#f4f7fb] text-ink">
-      <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-8">
-        <div className="flex items-center gap-4 text-lg font-bold tracking-tight">
-          <img data-testid="login-header-logo" src="/nortelog-demo-logo.png" alt="NORTELOG" className="h-9 w-auto max-w-[190px] object-contain" />
-          <span className="hidden border-l border-slate-200 pl-4 text-sm font-normal text-slate-500 md:inline">ALMACÉN SGA</span>
+    <main className="rumbo-login">
+      <header className="rumbo-login-tools">
+        <div className="rumbo-installation">
+          <div className="rumbo-installation-control">
+            <span className="rumbo-installation-icon" aria-hidden="true"><MapPin size={18} /></span>
+            <div className="rumbo-installation-field">
+              <label htmlFor="login-installation">{t("Instalación")}</label>
+              <select
+                id="login-installation"
+                value={installationId}
+                aria-describedby={sitesError ? "login-installation-error" : undefined}
+                disabled={loadingSites || loading || !installations.length}
+                onChange={(event) => chooseInstallation(event.target.value)}
+              >
+                {!installations.length && <option value="">{t(loadingSites ? "Cargando instalaciones…" : "Sin instalaciones disponibles")}</option>}
+                {installations.map(({ id, name, code }) => <option key={id} value={id}>{code} · {name}</option>)}
+              </select>
+            </div>
+            <ChevronDown size={16} className="rumbo-installation-chevron" aria-hidden="true" />
+          </div>
+          {sitesError && <p id="login-installation-error" className="rumbo-installation-error" role="alert">{t(sitesError)} <button type="button" onClick={() => { setLoadingSites(true); setSitesError(""); setSiteRetry((attempt) => attempt + 1); }}>{t("Reintentar")}</button></p>}
         </div>
-        <div className="flex items-center gap-3"><LanguageSelector compact /><span data-testid="environment-badge" title={`${t("Entorno")} ${t("Producción")}`} aria-label={`${t("Entorno")} ${t("Producción")}`} className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700"><Factory size={14} aria-hidden="true" />{t("Producción")}</span></div>
+        <div className="rumbo-login-language"><LanguageSelector compact /></div>
       </header>
 
-      <div className="relative flex min-h-[calc(100vh-72px)] items-center justify-center overflow-hidden px-4 py-8 sm:px-6 sm:py-12">
-        <div className="pointer-events-none absolute inset-0 opacity-60" aria-hidden="true"><div className="absolute -left-24 top-20 h-96 w-96 rounded-full bg-blue-100/50 blur-3xl" /><div className="absolute -right-28 bottom-0 h-[28rem] w-[28rem] rounded-full bg-teal-100/50 blur-3xl" /><div className="absolute inset-0 bg-[linear-gradient(rgba(148,163,184,0.08)_1px,transparent_1px),linear-gradient(90deg,rgba(148,163,184,0.08)_1px,transparent_1px)] bg-[size:48px_48px]" /></div>
+      <div className="rumbo-login-brand">
+        <div className="rumbo-warehouse-scene" aria-hidden="true">
+          <img className="rumbo-warehouse-photo" src={`${import.meta.env.BASE_URL}rumbo-warehouse.webp`} alt="" fetchPriority="high" />
+        </div>
+        <RumboLogo />
+      </div>
 
-        <section className="relative w-full max-w-[560px] rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_24px_70px_rgba(15,35,65,0.12)] sm:p-8" aria-labelledby="login-title">
-          <div className="flex flex-col items-center text-center">
-            <img data-testid="login-logo" src="/nortelog-demo-logo.png" alt="NORTELOG" className="mb-4 h-16 w-full max-w-[300px] object-contain" />
-            <h1 id="login-title" className="mt-2 text-xl font-bold text-ink">{t("Acceso al sistema")}</h1>
-            <p className="mt-1 text-sm text-slate-500">{t("Introduce tus credenciales para continuar")}</p>
-          </div>
+      <div className="rumbo-login-body">
+        <section className="rumbo-login-card" aria-labelledby="login-title">
+          <div className="rumbo-login-content">
+            <header className="rumbo-login-heading">
+              <ClientBrand client={client} />
+              <h1 id="login-title">{t("Iniciar sesión")}</h1>
+            </header>
 
-          <div className="mt-6 flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600"><MapPin size={17} className="shrink-0 text-slate-400" /><div className="min-w-0 flex-1"><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{t("Instalación activa")}</p><p className="truncate font-semibold">Valencia · Centro Logístico Mediterráneo</p></div><span className="text-xs font-medium text-slate-400">{t("Contexto")}</span></div>
-
-          <form className="mx-auto mt-7 max-w-[470px] space-y-5" onSubmit={handleSubmit}>
-            <div><label htmlFor="username" className="mb-2 block text-sm font-semibold text-slate-700">{t("Usuario")}</label><div className="relative"><UserRound size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" /><input data-testid="login-username" id="username" name="username" value={username} onChange={(event) => { setUsername(event.target.value); setSelectedRole(""); }} autoComplete="username" className="h-12 w-full rounded-xl border border-slate-300 bg-white pl-11 pr-4 text-sm text-ink outline-none transition focus:border-brand focus:ring-4 focus:ring-blue-100" placeholder={t("Introduce tu usuario")} required /></div></div>
-            <div><label htmlFor="password" className="mb-2 block text-sm font-semibold text-slate-700">{t("Contraseña")}</label><div className="relative"><LockKeyhole size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" /><input data-testid="login-password" id="password" name="password" type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" className="h-12 w-full rounded-xl border border-slate-300 bg-white pl-11 pr-12 text-sm text-ink outline-none transition focus:border-brand focus:ring-4 focus:ring-blue-100" placeholder={t("Introduce tu contraseña")} required /><button data-testid="toggle-password" type="button" onClick={() => setShowPassword((visible) => !visible)} className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600" aria-label={showPassword ? t("Ocultar contraseña") : t("Mostrar contraseña")}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div></div>
-            {error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700" role="alert">{error}</p>}
-            <button data-testid="login-submit" type="submit" disabled={loading} className="flex h-12 w-full items-center justify-center gap-3 rounded-xl bg-brand text-sm font-bold text-white shadow-lg shadow-blue-200 transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-70">{loading ? t("Validando acceso…") : t("Iniciar sesión")}{!loading && <ArrowRight size={18} />}</button>
-          </form>
-
-          <section className="mx-auto mt-6 max-w-[470px] border-t border-slate-100 pt-5" aria-labelledby="demo-roles-title">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 id="demo-roles-title" className="text-sm font-bold text-ink">{t("Accesos rápidos por rol")}</h2>
-                <p className="mt-1 text-xs text-slate-500">{t("Selecciona un perfil para rellenar las credenciales de demostración.")}</p>
+            <form className="rumbo-login-form" onSubmit={handleSubmit} aria-busy={loading}>
+              <div className="rumbo-login-field">
+                <label htmlFor="username">{t("Usuario")}</label>
+                <div className="rumbo-login-input">
+                  <UserRound size={18} className="rumbo-input-icon" aria-hidden="true" />
+                  <input data-testid="login-username" id="username" name="username" autoComplete="username" required value={username} onChange={(event) => { setUsername(event.target.value); setSelectedRole(""); setError(""); }} />
+                </div>
               </div>
-              <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500">{t("3 perfiles demo")}</span>
-            </div>
+              <div className="rumbo-login-field">
+                <label htmlFor="password">{t("Contraseña")}</label>
+                <div className="rumbo-login-input">
+                  <LockKeyhole size={18} className="rumbo-input-icon" aria-hidden="true" />
+                  <input data-testid="login-password" id="password" name="password" autoComplete="current-password" type={showPassword ? "text" : "password"} required value={password} onChange={(event) => { setPassword(event.target.value); setSelectedRole(""); setError(""); }} />
+                  <button data-testid="toggle-password" type="button" aria-label={t(showPassword ? "Ocultar contraseña" : "Mostrar contraseña")} onClick={() => setShowPassword(!showPassword)}>
+                    {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                  </button>
+                </div>
+              </div>
+              {error && <p role="alert" className="rumbo-login-error">{error}</p>}
+              <button data-testid="login-submit" type="submit" className="rumbo-login-submit" disabled={loading || loadingSites || !installationId}>
+                {t(loading ? "Validando acceso…" : "Entrar")}
+                {!loading && <ArrowRight size={18} aria-hidden="true" />}
+              </button>
+            </form>
 
-            <div className="mt-4 grid gap-2 sm:grid-cols-3" role="group" aria-label={t("Accesos rápidos por rol")}>
-              {demoRoles.map((role) => {
-                const Icon = role.icon;
-                const isSelected = selectedRole === role.key;
-                return <button key={role.key} type="button" data-testid={`select-role-${role.key}`} onClick={() => selectDemoRole(role)} aria-pressed={isSelected} className={`flex min-h-11 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-100 ${isSelected ? "border-brand bg-blue-50 text-brand shadow-sm" : "border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-slate-50"}`}>
-                  <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-md ${role.iconClass}`}><Icon size={15} aria-hidden="true" /></span>
-                  <span className="truncate">{t(role.label)}</span>
-                </button>;
-              })}
-            </div>
-            <p className="mt-3 text-center text-[11px] text-slate-400">{t("Credenciales disponibles únicamente para la demostración local.")}</p>
-          </section>
-
-          <div className="mt-6 flex items-start gap-2 border-t border-slate-100 pt-5 text-xs leading-5 text-slate-400"><ShieldCheck size={16} className="mt-0.5 shrink-0 text-teal-500" /><p>{t("Acceso protegido para el entorno de producción. La instalación se asigna al iniciar la sesión.")}</p></div>
-          <p className="mt-5 text-center text-xs text-slate-400">{t("Versión 0.1.0 · Selecciona un perfil demo o introduce tus credenciales")}</p>
+            {demoUsernames && <details className="rumbo-test-profiles">
+              <summary>{t("Accesos de prueba")}<ChevronDown size={14} aria-hidden="true" /></summary>
+              <div className="rumbo-test-profile-list">
+                {demoRoles.map(({ key, label, icon: Icon }) => (
+                  <button key={key} type="button" data-testid={`select-role-${key}`} disabled={loading} aria-pressed={selectedRole === key} onClick={() => { setUsername(demoUsernames[key]); setPassword("demo123"); setSelectedRole(key); setError(""); }}>
+                    <Icon size={16} aria-hidden="true" />{t(label)}
+                  </button>
+                ))}
+              </div>
+            </details>}
+          </div>
         </section>
       </div>
+
+      <footer className="rumbo-login-footer">
+        <label htmlFor="login-environment">{t("Entorno")}</label>
+        <select id="login-environment" value={environment} disabled={loading} onChange={(event) => chooseEnvironment(event.target.value as AppEnvironment)}>
+          {environments.map(({ key, label }) => <option key={key} value={key}>{t(label)}</option>)}
+        </select>
+        <span className="rumbo-login-version"><span className="sr-only">{t("Versión")} </span>v{appVersion}</span>
+      </footer>
     </main>
   );
 }

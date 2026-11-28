@@ -1,6 +1,6 @@
 import { apiUrl } from "./api";
 
-export type WorkspaceResource = "stock" | "receipts" | "picking" | "shipments" | "installations" | "locations" | "movements" | "inventory" | "queries" | "users" | "products" | "replenishment" | "suppliers" | "customers" | "integrations" | "audit" | "roles";
+export type WorkspaceResource = "stock" | "receipts" | "picking" | "shipments" | "installations" | "locations" | "movements" | "inventory" | "queries" | "users" | "products" | "replenishment" | "suppliers" | "customers" | "integrations" | "audit" | "roles" | "loading_orders" | "operators" | "equipment";
 
 export type WorkspaceRow = Record<string, string | number | null> & { id: string };
 export type WorkspaceRecordInput = Record<string, string | number | null | string[]>;
@@ -16,24 +16,32 @@ export type WorkspaceResponse = {
   availableStatuses: string[];
 };
 
-export type WorkspaceQuery = {
+export const workspaceFocusLabels = {
+  "picking-vencido": "Picking vencido",
+  "bajo-minimo": "Bajo mínimo",
+} as const;
+
+export type WorkspaceFocus = keyof typeof workspaceFocusLabels;
+export type WorkspaceFilters = { status?: string; focus?: WorkspaceFocus };
+
+export type WorkspaceQuery = WorkspaceFilters & {
   search?: string;
-  status?: string;
   page?: number;
   pageSize?: number;
   sortBy?: string;
   sortDir?: "asc" | "desc";
 };
 
-export type RouteMetric = { count: number; errors: number; totalMs: number; averageMs: number; maxMs: number };
-export type SlowRequestMetric = { method: string; path: string; statusCode: number; durationMs: number; completedAt: string; requestId: string };
+export type RouteMetric = { count: number; errors: number; slow: number; totalMs: number; averageMs: number; maxMs: number };
+export type RequestMetric = { method: string; path: string; statusCode: number; durationMs: number; completedAt: string; requestId: string };
 export type ServerMetrics = {
   generatedAt: string;
   uptimeSeconds: number;
   memory: { rss: number; heapTotal: number; heapUsed: number; external: number };
   database: { status: "connected" | "unavailable"; latencyMs: number | null };
   slowRequestThresholdMs: number;
-  slowRequests: SlowRequestMetric[];
+  slowRequests: RequestMetric[];
+  recentRequests: RequestMetric[];
   routes: Record<string, RouteMetric>;
 };
 
@@ -49,6 +57,7 @@ export type SupportIncidentReport = {
   userDescription?: string;
   screenshotDataUrl?: string;
   screenshotName?: string;
+  includeRecentLogs?: boolean;
 };
 
 export type InstallationInput = {
@@ -130,6 +139,7 @@ export type QueryConfiguration = {
 export type QueryConfigurationInput = Pick<QueryConfiguration, "name" | "description" | "sqlText" | "columns" | "filters" | "parameters" | "defaultSort" | "actions" | "allowedRoles">;
 
 export type StockMovementInput = {
+  stockItemId?: string;
   sku: string;
   lot?: string;
   type: "IN" | "OUT";
@@ -164,8 +174,8 @@ export async function fetchWorkspace(resource: WorkspaceResource, token: string,
   return body;
 }
 
-export async function fetchDeveloperMetrics(token: string) {
-  const response = await fetch(apiUrl("/api/metrics"), { headers: { Authorization: `Bearer ${token}` } });
+export async function fetchPerformanceMetrics(token: string, signal?: AbortSignal) {
+  const response = await fetch(apiUrl("/api/metrics"), { headers: { Authorization: `Bearer ${token}` }, signal });
   const body = (await response.json()) as ServerMetrics & { message?: string };
   if (!response.ok) throw new Error(body.message ?? "No se pudieron cargar las métricas del servidor");
   return body;
@@ -253,7 +263,7 @@ export async function reportSupportIncident(token: string, report: SupportIncide
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(report),
   });
-  const body = (await response.json()) as { message?: string; reference: string; delivery?: "LOCAL" | "EXTERNAL" };
+  const body = (await response.json()) as { message?: string; reference: string; delivery?: "LOCAL" | "EXTERNAL"; recentLogCount?: number };
   if (!response.ok) throw new Error(body.message ?? "No se pudo enviar la incidencia a soporte");
   return body;
 }
@@ -265,7 +275,8 @@ const parseQueryConfigurationResponse = async (response: Response) => {
 };
 
 export async function fetchQueryConfiguration(resource: WorkspaceResource, token: string) {
-  return parseQueryConfigurationResponse(await fetch(apiUrl(`/api/query-configurations/${resource}`), { headers: { Authorization: `Bearer ${token}` } }));
+  const response = await fetch(apiUrl(`/api/query-configurations/${resource}`), { headers: { Authorization: `Bearer ${token}` } });
+  return response.status === 404 ? null : parseQueryConfigurationResponse(response);
 }
 
 export async function saveQueryConfiguration(resource: WorkspaceResource, token: string, input: QueryConfigurationInput) {

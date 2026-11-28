@@ -1,8 +1,10 @@
-import { apiUrl } from "./api";
+import { apiUrl, type AppEnvironment } from "./api";
 
 export type AuthSession = {
   sessionId: string;
   token: string;
+  apiEnvironment?: AppEnvironment;
+  workspaceEnvironment?: AppEnvironment | "production";
   user: { id: string; username: string; displayName: string; email: string };
   client: { id: string; code: string; name: string; logoKey: string | null };
   installation: { id: string; code: string; name: string; environment: string; warehouseId: string | null };
@@ -10,6 +12,22 @@ export type AuthSession = {
 };
 
 export const sessionStorageKey = "almacensga.session";
+
+export type LoginInstallation = {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  client?: { name: string; logoKey: string | null };
+  experience: { brandColor: string; sidebarColor: string } | null;
+};
+
+export async function fetchLoginInstallations(environment: AppEnvironment, signal: AbortSignal) {
+  const response = await fetch(apiUrl("/api/auth/installations", environment), { signal });
+  if (!response.ok) throw new Error("No se pudieron cargar las instalaciones de este entorno.");
+  const body = await response.json() as { installations: LoginInstallation[] };
+  return body.installations;
+}
 
 type ApiError = { message?: string };
 
@@ -26,13 +44,13 @@ const readJson = async <T>(response: Response): Promise<T | null> => {
   }
 };
 
-export const login = async (username: string, password: string): Promise<AuthSession> => {
+export const login = async (username: string, password: string, environment: AppEnvironment, installationId?: string): Promise<AuthSession> => {
   let response: Response;
   try {
-    response = await fetch(apiUrl("/api/auth/login"), {
+    response = await fetch(apiUrl("/api/auth/login", environment), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, installationId }),
     });
   } catch {
     throw new Error(apiUnavailableMessage);
@@ -41,13 +59,13 @@ export const login = async (username: string, password: string): Promise<AuthSes
   const body = await readJson<AuthSession & ApiError>(response);
   if (!response.ok) throw new Error(body?.message ?? (response.status >= 500 ? apiUnavailableMessage : "No se pudo iniciar sesión"));
   if (!body) throw new Error("La API devolvió una respuesta inválida.");
-  return body;
+  return { ...body, apiEnvironment: environment };
 };
 
-export const getCurrentSession = async (token: string): Promise<AuthSession> => {
-  const response = await fetch(apiUrl("/api/auth/me"), { headers: { Authorization: `Bearer ${token}` } });
+export const getCurrentSession = async (token: string, environment: AppEnvironment = "demo"): Promise<AuthSession> => {
+  const response = await fetch(apiUrl("/api/auth/me", environment), { headers: { Authorization: `Bearer ${token}` } });
   if (!response.ok) throw new Error("Sesión no válida");
-  return response.json() as Promise<AuthSession>;
+  return { ...await response.json() as AuthSession, apiEnvironment: environment };
 };
 
 export const logout = async (token: string) => {

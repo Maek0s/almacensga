@@ -1,10 +1,14 @@
 import { PrismaClient } from "@prisma/client";
 import { hashSync } from "bcryptjs";
 import { getWorkspaceRows } from "../src/warehouse-data.js";
+import { provisionDemoClient } from "./demo-client.js";
+import { provisionDemoSites } from "./demo-sites.js";
 
 const prisma = new PrismaClient();
 
 async function main() {
+  if (process.argv.includes("--client-example-only")) return provisionDemoClient(prisma);
+  if (process.argv.includes("--sites-only")) return provisionDemoSites(prisma);
   const client = await prisma.client.upsert({
     where: { code: "NORTELOG" },
     update: { name: "Nortelog", logoKey: "nortelog" },
@@ -51,8 +55,8 @@ async function main() {
 
   const productOwnerRole = await prisma.role.upsert({
     where: { key: "PRODUCT_OWNER" },
-    update: { name: "Product Owner" },
-    create: { key: "PRODUCT_OWNER", name: "Product Owner" },
+    update: { name: "Implantador" },
+    create: { key: "PRODUCT_OWNER", name: "Implantador" },
   });
 
   const permissionDefinitions = [
@@ -115,8 +119,8 @@ async function main() {
 
   const productOwner = await prisma.user.upsert({
     where: { username: "powner" },
-    update: { displayName: "Pablo Product Owner", email: "powner@nortelog.com", clientId: client.id, passwordHash: hashSync("demo123", 10) },
-    create: { username: "powner", displayName: "Pablo Product Owner", email: "powner@nortelog.com", passwordHash: hashSync("demo123", 10), clientId: client.id },
+    update: { displayName: "Pablo Implantador", email: "powner@nortelog.com", clientId: client.id, passwordHash: hashSync("demo123", 10) },
+    create: { username: "powner", displayName: "Pablo Implantador", email: "powner@nortelog.com", passwordHash: hashSync("demo123", 10), clientId: client.id },
   });
 
   await prisma.userInstallation.upsert({
@@ -250,10 +254,10 @@ async function main() {
     await prisma.pickingTask.upsert({
       where: { id: String(row.id) },
       update: {
-        installationId: installation.id, reference: String(row.reference), wave: optionalText(row.wave), orderNumber: optionalText(row.order), customer: optionalText(row.customer), route: optionalText(row.route), priority: String(row.priority), zone: optionalText(row.zone), lines: Number(row.lines), units: Number(row.units), progress: Number.isFinite(progress) ? progress : 0, picker: optionalText(row.picker), status: String(row.status), createdAt: optionalDate(row.createdAt) ?? new Date(), dueAt: optionalDate(row.dueAt), startedAt: optionalDate(row.startedAt), carrier: optionalText(row.carrier), observations: optionalText(row.observations),
+        installationId: installation.id, reference: String(row.reference), orderNumber: optionalText(row.order), customer: optionalText(row.customer), route: optionalText(row.route), priority: String(row.priority), zone: optionalText(row.zone), lines: Number(row.lines), units: Number(row.units), progress: Number.isFinite(progress) ? progress : 0, picker: optionalText(row.picker), status: String(row.status), createdAt: optionalDate(row.createdAt) ?? new Date(), dueAt: optionalDate(row.dueAt), startedAt: optionalDate(row.startedAt), carrier: optionalText(row.carrier), observations: optionalText(row.observations),
       },
       create: {
-        id: String(row.id), installationId: installation.id, reference: String(row.reference), wave: optionalText(row.wave), orderNumber: optionalText(row.order), customer: optionalText(row.customer), route: optionalText(row.route), priority: String(row.priority), zone: optionalText(row.zone), lines: Number(row.lines), units: Number(row.units), progress: Number.isFinite(progress) ? progress : 0, picker: optionalText(row.picker), status: String(row.status), createdAt: optionalDate(row.createdAt) ?? new Date(), dueAt: optionalDate(row.dueAt), startedAt: optionalDate(row.startedAt), carrier: optionalText(row.carrier), observations: optionalText(row.observations),
+        id: String(row.id), installationId: installation.id, reference: String(row.reference), orderNumber: optionalText(row.order), customer: optionalText(row.customer), route: optionalText(row.route), priority: String(row.priority), zone: optionalText(row.zone), lines: Number(row.lines), units: Number(row.units), progress: Number.isFinite(progress) ? progress : 0, picker: optionalText(row.picker), status: String(row.status), createdAt: optionalDate(row.createdAt) ?? new Date(), dueAt: optionalDate(row.dueAt), startedAt: optionalDate(row.startedAt), carrier: optionalText(row.carrier), observations: optionalText(row.observations),
       },
     });
   }
@@ -385,7 +389,7 @@ async function main() {
     const columns = keys.map((key) => `payload ->> '${quoteLiteral(key)}' AS ${quoteIdentifier(key)}`).join(",\n       ");
     const typedViews: Record<string, string> = {
       receipts: `SELECT id, reference, supplier, "supplierDocument" AS "supplierDocument", "purchaseOrder" AS "purchaseOrder", "arrivalDate" AS "arrivalDate", "scheduledDate" AS "scheduledDate", dock, carrier, warehouse, lines, units, priority, status, receiver, "qualityCheck" AS "qualityCheck", "createdAt" AS "createdAt", notes, "installationId" AS installation_id FROM "Receipt"`,
-      picking: `SELECT id, reference, wave, "orderNumber" AS "order", customer, route, priority, zone, lines, units, progress || '%' AS progress, picker, status, "createdAt" AS "createdAt", "dueAt" AS "dueAt", "startedAt" AS "startedAt", carrier, observations, "installationId" AS installation_id FROM "PickingTask"`,
+      picking: `SELECT id, reference, "orderNumber" AS "order", customer, route, priority, zone, lines, units, progress || '%' AS progress, picker, status, "createdAt" AS "createdAt", "dueAt" AS "dueAt", "startedAt" AS "startedAt", carrier, observations, "installationId" AS installation_id FROM "PickingTask"`,
       shipments: `SELECT id, reference, "orderNumber" AS "order", customer, "shippingDate" AS "shippingDate", dock, route, carrier, tracking, packages, units, "weightKg" AS "weightKg", status, operator, service, "createdAt" AS "createdAt", notes, "installationId" AS installation_id FROM "Shipment"`,
       locations: `SELECT id, code, warehouse, zone, type, aisle, bay, level, position, capacity, occupied, utilization || '%' AS utilization, status, restriction, "lastInventory" AS "lastInventory", "updatedBy" AS "updatedBy", "installationId" AS installation_id FROM "Location"`,
       inventory: `SELECT id, reference, cycle, zone, location, sku, description, lot, expected, counted, difference, status, counter, "countedAt" AS "countedAt", recheck, "approvedBy" AS "approvedBy", "lastCount" AS "lastCount", notes, "installationId" AS installation_id FROM "InventoryCount"`,
@@ -487,6 +491,8 @@ async function main() {
     });
   }
 
+  await provisionDemoSites(prisma);
+  await provisionDemoClient(prisma);
   console.log("Datos demo creados: jgarcia, adev y powner / demo123");
 }
 
