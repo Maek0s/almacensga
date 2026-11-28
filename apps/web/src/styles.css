@@ -2,6 +2,31 @@
 @tailwind components;
 @tailwind utilities;
 
+.rumbo-wordmark {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  mix-blend-mode: screen;
+}
+
+/* Crop to the Rumbo lettering. The filter turns the pale backdrop black for screen blending. */
+.rumbo-wordmark img {
+  position: absolute;
+  inset: -57.45% auto auto -124.47%;
+  width: 363.12%;
+  height: auto;
+  max-width: none;
+  filter: grayscale(1) invert(1) brightness(1.38) contrast(1.42) sepia(0.22);
+}
+
+.sga-control { min-height: 44px; border: 1px solid #cbd5e1; border-radius: 0.55rem; background: white; padding: 0.55rem 0.75rem; color: #13213a; font-size: 0.875rem; }
+.sga-control:focus-visible, .sga-primary:focus-visible, .sga-environment:focus-visible { outline: 2px solid var(--sga-brand); outline-offset: 2px; }
+.sga-environment[aria-pressed="true"] { border-color: var(--sga-brand); background: color-mix(in srgb, var(--sga-brand) 9%, white); color: var(--sga-brand); }
+.sga-primary { padding: 0.65rem 1rem; border-radius: 0.55rem; background: var(--sga-brand); color: white; font-size: 0.875rem; font-weight: 700; }
+.sga-primary:hover { filter: brightness(0.9); }
+.sga-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+.sga-support-report[data-capturing="true"],
+.sga-support-report[data-capturing="true"]::backdrop { visibility: hidden; }
 .table-horizontal-scrollbar {
   scrollbar-color: #64748b #e2e8f0;
   scrollbar-width: auto;
@@ -26,53 +51,46 @@
   background: #334155;
 }
 
-.sidebar-scroll-area {
-  position: relative;
-  min-height: 0;
-  flex: 1 1 0%;
+.sga-shell { background: #f3f6fa; color-scheme: light; }
+.sga-sidebar { width: min(15.75rem, 100vw); background: var(--sga-sidebar); visibility: hidden; transform: translateX(-100%); transition: width 180ms ease, transform 180ms ease; }
+.sga-sidebar-open { visibility: visible; transform: translateX(0); }
+.sga-main { transition: margin-left 180ms ease; }
+.sga-nav-button:hover { background: rgb(255 255 255 / 10%); }
+.sga-shell .bg-brand:hover { background-color: color-mix(in srgb, var(--sga-brand) 87%, black); }
+.sga-nav-button[aria-current="page"] { color: white; background: rgb(255 255 255 / 17%); box-shadow: inset 3px 0 0 rgb(255 255 255 / 85%); }
+.sga-sidebar button:focus-visible { outline-color: #fff; outline-offset: -2px; }
+.sga-dashboard-header { background: linear-gradient(105deg, white 30%, color-mix(in srgb, var(--sga-brand) 9%, white)); }
+.sga-chart-icon { background: color-mix(in srgb, var(--sga-brand) 10%, white); color: var(--sga-brand); }
+
+.dashboard-distribution { container-type: inline-size; }
+
+@container (min-width: 25rem) {
+  .dashboard-distribution-layout {
+    grid-template-columns: minmax(10rem, 1fr) minmax(0, 1.05fr);
+  }
+}
+.sga-notification-inbox { position: fixed; top: 4rem; right: .75rem; width: min(22rem, calc(100vw - 1.5rem)); }
+
+@media (min-width: 640px) {
+  .sga-notification-inbox { position: absolute; top: auto; right: 0; }
 }
 
-.sidebar-shell {
-  width: min(258px, 100vw);
-}
-
-.sidebar-scroll-viewport {
-  height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-}
-
-.sidebar-scroll-viewport::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-.sidebar-scroll-track {
-  position: absolute;
-  top: 12px;
-  right: 4px;
-  bottom: 12px;
-  width: 4px;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.08);
-  pointer-events: none;
-}
-
-.sidebar-scroll-thumb {
-  width: 4px;
-  border-radius: 9999px;
-  background: rgba(148, 163, 184, 0.78);
-  box-shadow: 0 0 0 1px rgba(15, 27, 49, 0.35);
-  transition: background-color 150ms ease;
-}
-
-.sidebar-scroll-area:hover .sidebar-scroll-thumb {
-  background: rgba(186, 230, 253, 0.95);
+@media (min-width: 1024px) {
+  .sga-sidebar { visibility: visible; transform: none; }
+  .sga-main { margin-left: 15.75rem; }
+  .sga-shell[data-collapsed="true"] .sga-sidebar { width: 4.5rem; }
+  .sga-shell[data-collapsed="true"] .sga-main { margin-left: 4.5rem; }
+  .sga-shell[data-collapsed="true"] .sga-sidebar-heading { flex-direction: column; gap: .5rem; }
+  .sga-shell[data-collapsed="true"] .sga-brand-name,
+  .sga-shell[data-collapsed="true"] .sga-nav-text,
+  .sga-shell[data-collapsed="true"] .sga-nav-label,
+  .sga-shell[data-collapsed="true"] .sga-sidebar-footer { display: none; }
+  .sga-shell[data-collapsed="true"] .sga-nav-button { justify-content: center; padding-inline: 0; }
 }
 
 :root {
+  --sga-brand: #24559b;
+  --sga-sidebar: #1b2a41;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #13213a;
   background: #f8fafc;

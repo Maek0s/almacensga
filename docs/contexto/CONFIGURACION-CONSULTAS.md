@@ -15,7 +15,7 @@ Cada instalación puede tener una consulta distinta y decidir cómo se presentan
 
 ## Uso recomendado
 
-1. Entrar con un usuario `Developer` o `Product Owner`.
+1. Entrar con un usuario `Developer` o `Implantador`.
 2. Abrir `Stock`.
 3. Pulsar `Configurar vista`.
 4. Editar los campos desde el formulario visual.
@@ -123,7 +123,7 @@ PUT /api/query-configurations/stock
 POST /api/query-configurations/stock/publish
 ```
 
-Ambos endpoints requieren sesión de `Developer` o `Product Owner`.
+Ambos endpoints requieren sesión de `Developer` o `Implantador`.
 
 ## Trasladar una vista a otro cliente
 

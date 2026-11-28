@@ -6,7 +6,7 @@ export default {
       colors: {
         ink: "#13213a",
         navy: "#071a35",
-        brand: "#1769ff",
+        brand: "var(--sga-brand)",
         teal: "#12b8b0",
       },
       boxShadow: {

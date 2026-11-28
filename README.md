@@ -48,22 +48,37 @@ Para detenerlo:
 docker compose down
 ```
 
-Después de levantar PostgreSQL por primera vez, preparar los datos demo:
+En una instalación nueva, prepara ambos entornos. DEMO conserva el volumen original y Desarrollo usa su propio PostgreSQL y volumen.
 
 ```powershell
-docker compose exec api npx prisma db push --accept-data-loss
+docker compose exec api npx prisma db push
 docker compose exec api npm run prisma:seed
+docker compose exec api-development npx prisma db push
+docker compose exec api-development npm run prisma:seed
 ```
+
+Si DEMO ya tiene datos, aplica el esquema y usa `npm run prisma:seed -- --sites-only` dentro del contenedor correspondiente. Este modo crea el segundo centro y las vistas nuevas, sin volver a cargar el stock del primero.
 
 Credenciales demo:
 
 ```text
 Gestor de almacén: jgarcia / demo123
 Developer: adev / demo123
-Product Owner: powner / demo123
+Implantador: powner / demo123
 ```
 
-El gestor puede operar Stock, Recepciones, Picking y Expediciones, pero no administra instalaciones, usuarios, roles, integraciones ni SQL. Developer y Product Owner pueden administrar configuración y herramientas. La aplicación incluye autenticación contra PostgreSQL, permisos por rol, rate limiting compartido, agregados Prisma tipados, operaciones, herramientas, integraciones simuladas/REST/SOAP y auditoría. La migración a `better-auth`, las colas, la observabilidad avanzada y las credenciales externas quedan como evolución documentada. No se incorpora Resend.
+Selecciona el entorno y la instalación en el login. Zaragoza usa una paleta y un panel distintos. Developer e Implantador pueden configurar colores, gráficos y pantallas por rol desde **Configuración**. En cada pantalla, **Configurar vista** edita la configuración de columnas y admite importar y exportar JSON. **Registros** muestra la actividad filtrada de la instalación, incluida una categoría específica para eliminaciones.
+
+En **Expediciones**, selecciona una fila y abre **Conteo por artículo**. Puedes asociar los SKU del catálogo con sus cantidades previstas y registrar las unidades contadas de cada uno.
+
+Antes del primer commit en un clon, instala las dependencias con Node.js 22 y activa el hook:
+
+```powershell
+npm ci
+npm run hooks:install
+```
+
+Al hacer commit, Git revisa el formato del diff preparado, los tipos y la compilación. GitHub Actions comprueba el código subido a cualquier rama y los pull requests en una base PostgreSQL temporal, con pruebas de API y comprobaciones de arranque y rendimiento.
 
 Verificaciones reproducibles:
 

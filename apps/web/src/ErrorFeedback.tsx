@@ -1,4 +1,4 @@
-import { AlertTriangle, LifeBuoy, RefreshCw } from "lucide-react";
+import { AlertTriangle, Headset, RefreshCw } from "lucide-react";
 import type { SupportIncident } from "./error-utils";
 
 type ErrorFeedbackProps = {
@@ -18,7 +18,7 @@ export function ErrorFeedback({ incident, onRetry, onOpenSupport, compact = fals
         {!compact && <p className="mt-2 text-xs leading-5 text-red-700"><strong>Qué puedes hacer:</strong> {incident.hint}</p>}
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {onRetry && <button type="button" onClick={onRetry} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-white px-3 py-2 text-sm font-semibold text-red-800 shadow-sm ring-1 ring-red-200 hover:bg-red-100"><RefreshCw size={15} />Reintentar</button>}
-          {onOpenSupport && <button type="button" onClick={() => onOpenSupport(incident)} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 px-3 py-2 text-sm font-semibold text-red-800 hover:bg-red-100"><LifeBuoy size={15} />Ayuda de soporte</button>}
+          {onOpenSupport && <button type="button" onClick={() => onOpenSupport(incident)} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-300 px-3 py-2 text-sm font-semibold text-red-800 hover:bg-red-100"><Headset size={16} aria-hidden="true" />Ayuda de soporte</button>}
         </div>
         {!compact && <p className="mt-3 text-[11px] font-semibold tracking-wide text-red-700">Código: <span className="font-mono">{incident.code}</span></p>}
       </div>

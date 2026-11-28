@@ -9,6 +9,11 @@ export default defineConfig({
     port: 5173,
     allowedHosts: ["almacensga.es"],
     proxy: {
+      "/dev-api": {
+        target: process.env.DEVELOPMENT_API_PROXY ?? "http://localhost:3001",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/dev-api/, "/api"),
+      },
       "/api": {
         target: process.env.API_PROXY ?? "http://localhost:3000",
         changeOrigin: true,

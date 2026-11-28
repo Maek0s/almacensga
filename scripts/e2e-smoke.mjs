@@ -14,7 +14,7 @@ const readJson = async (response, label) => {
 const web = await fetch(`${webBase}/`);
 assert(web.ok, `web: HTTP ${web.status}`);
 const html = await web.text();
-assert(html.includes("Almacén SGA"), "web: no se encontró la aplicación en el HTML inicial");
+assert(/<title>Rumbo6<\/title>/i.test(html), "web: no se encontró Rumbo6 en el HTML inicial");
 
 const loginResponse = await fetch(`${apiBase}/api/auth/login`, {
   method: "POST",

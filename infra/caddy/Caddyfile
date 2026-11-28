@@ -3,6 +3,11 @@
 }
 
 http://almacensga.es {
+  handle_path /dev-api/* {
+    rewrite * /api{uri}
+    reverse_proxy api-development:3000
+  }
+
   handle /api/* {
     reverse_proxy api:3000
   }

@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { ArrowDownToLine, ArrowLeftRight, Boxes, CheckCircle2, ClipboardList, Code2, Database, Download, FileCode2, GripVertical, MapPin, PackageOpen, Plus, Printer, RotateCcw, Save, Settings2, Trash2, Truck, Users, X, type LucideIcon } from "lucide-react";
-import type { PageAction, PageActionVariant } from "./workspace";
+import { useState, type FormEvent } from "react";
+import { ArrowDownToLine, ArrowLeftRight, Boxes, CheckCircle2, ClipboardList, Code2, Database, FileCode2, MapPin, PackageOpen, Plus, Printer, RotateCcw, Save, Settings2, Trash2, Truck, Users, X, type LucideIcon } from "lucide-react";
+import type { PageAction, PageActionVariant, WorkspaceResource } from "./workspace";
+import { configurableScreens } from "./navigation";
 import { useI18n } from "./i18n";
 
 const actionButtonClass: Record<PageActionVariant, string> = {
@@ -13,75 +14,117 @@ const actionIcons: Record<string, LucideIcon> = {
   "new-stock-movement": ArrowLeftRight,
   "adjust-stock": RotateCcw,
   "view-stock-movements": ArrowLeftRight,
-  "export-stock": Download,
   "new-receipt": ArrowDownToLine,
   "validate-receipt": CheckCircle2,
-  "export-receipts": Download,
   "new-picking-wave": ClipboardList,
   "assign-picker": Users,
   "start-picking": PackageOpen,
-  "export-picking": Download,
   "new-shipment": Truck,
   "confirm-load": CheckCircle2,
   "print-shipping-label": Printer,
-  "export-shipments": Download,
   "new-installation": MapPin,
   "sync-installations": RotateCcw,
-  "export-installations": Download,
   "new-location": MapPin,
   "import-layout": FileCode2,
   "print-location-labels": Printer,
-  "export-locations": Download,
   "new-movement": ArrowLeftRight,
   "confirm-movement": CheckCircle2,
-  "export-movements": Download,
   "new-inventory-count": ClipboardList,
   "approve-differences": CheckCircle2,
-  "export-inventory": Download,
   "new-query": Database,
   "test-query": Code2,
-  "export-queries": Download,
   "new-user": Users,
   "expire-sessions": RotateCcw,
-  "export-users": Download,
   "new-product": Boxes,
   "import-products": FileCode2,
-  "export-products": Download,
   "generate-replenishment": PackageOpen,
   "assign-replenishment": Users,
-  "export-replenishment": Download,
   "new-supplier": Truck,
-  "export-suppliers": Download,
   "new-customer": Users,
-  "export-customers": Download,
   "run-integration": Database,
   "retry-integration": RotateCcw,
-  "export-integrations": Download,
-  "export-audit": Download,
-  "download-audit-log": Download,
   "new-role": Settings2,
-  "export-roles": Download,
 };
 
 function ActionIcon({ action }: { action: PageAction }) {
-  const Icon = actionIcons[action.id] ?? (action.actionType === "export" ? Download : action.kind === "custom" ? Plus : Settings2);
+  const Icon = actionIcons[action.id] ?? (action.kind === "custom" ? Plus : Settings2);
   return <Icon size={15} strokeWidth={2.2} aria-hidden="true" />;
 }
 
 export function PageActionsBar({ actions, roleKey, canConfigure, busy = false, onAction, onConfigure }: { actions: PageAction[]; roleKey: string; canConfigure: boolean; busy?: boolean; onAction: (action: PageAction) => void; onConfigure: () => void }) {
   const { t } = useI18n();
-  const visibleActions = actions.filter((action) => action.enabled && (!action.roleKeys || action.roleKeys.includes(roleKey)));
-  return <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-panel" aria-labelledby="page-actions-title"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-lg bg-blue-50 text-brand"><Settings2 size={16} /></span><div><h2 id="page-actions-title" className="text-sm font-bold text-ink">{t("Acciones de la página")}</h2><p className="text-xs text-slate-400">{busy ? t("Ejecutando acción…") : visibleActions.length ? `${visibleActions.length} ${t("acciones activas")}` : t("No hay acciones activas para este perfil")}</p></div></div>{canConfigure && <button type="button" onClick={onConfigure} disabled={busy} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50" aria-label={t("Configurar acciones de la página")}><Settings2 size={15} />{t("Configurar acciones")}</button>}</div><div className="mt-3 flex flex-wrap gap-2">{visibleActions.map((action) => <button key={action.id} type="button" disabled={busy} onClick={() => onAction(action)} className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition ${actionButtonClass[action.variant]} disabled:cursor-wait disabled:opacity-50`}><ActionIcon action={action} />{action.label}</button>)}</div></section>;
+  const visibleActions = actions.filter((action) => action.enabled && action.actionType !== "custom" && (!action.roleKeys || action.roleKeys.includes(roleKey)));
+  if (!visibleActions.length && !canConfigure) return null;
+  return <div role="group" aria-label={t("Acciones de la página")} aria-busy={busy} className="flex flex-wrap items-center gap-2">
+    {visibleActions.map((action) => (
+      <button key={action.id} type="button" disabled={busy} onClick={() => onAction(action)} className={`inline-flex min-h-11 items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition ${actionButtonClass[action.variant]} disabled:cursor-wait disabled:opacity-50`}>
+        <ActionIcon action={action} />{action.label}
+      </button>
+    ))}
+    {canConfigure && <button type="button" onClick={onConfigure} disabled={busy} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50 sm:ml-auto" aria-label={t("Configurar acciones de la página")}>
+      <Settings2 size={15} aria-hidden="true" />{t("Configurar acciones")}
+    </button>}
+  </div>;
 }
 
 export function PageActionsConfigurationPanel({ actions, onClose, onSave }: { actions: PageAction[]; onClose: () => void; onSave: (actions: PageAction[]) => Promise<void> }) {
-  const [draft, setDraft] = useState<PageAction[]>(actions.map((action) => ({ ...action, roleKeys: action.roleKeys ? [...action.roleKeys] : undefined })));
+  const [draft, setDraft] = useState(() => actions.map((action) => ({ ...action })));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const updateAction = (id: string, update: Partial<PageAction>) => setDraft((current) => current.map((action) => action.id === id ? { ...action, ...update } : action));
-  const addCustom = () => setDraft((current) => [...current, { id: `custom-${Date.now()}`, label: "Nueva acción", kind: "custom", actionType: "custom", enabled: true, variant: "secondary" }]);
-  const save = async () => { setSaving(true); setError(""); try { await onSave(draft); onClose(); } catch (caught) { setError(caught instanceof Error ? caught.message : "No se pudieron guardar las acciones"); } finally { setSaving(false); } };
+  function update(id: string, change: Partial<PageAction>) {
+    setDraft((current) => current.map((action) => action.id === id ? { ...action, ...change } : action));
+  }
 
-  return <div className="fixed inset-0 z-50 flex items-start justify-end bg-slate-950/35 p-4 sm:p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="max-h-[calc(100vh-2rem)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="page-actions-config-title"><header className="flex items-start justify-between border-b border-slate-100 px-6 py-5"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-brand">Personalización por instalación</p><h2 id="page-actions-config-title" className="mt-1 text-xl font-bold text-ink">Configurar acciones</h2><p className="mt-1 max-w-xl text-sm text-slate-500">Activa o desactiva las acciones definidas y añade botones propios para este módulo.</p></div><button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Cerrar configuración de acciones"><X size={19} /></button></header><div className="space-y-3 px-6 py-5">{draft.map((action) => <article key={action.id} className={`rounded-xl border p-4 ${action.enabled ? "border-slate-200 bg-white" : "border-slate-200 bg-slate-50"}`}><div className="flex items-start gap-3"><GripVertical size={17} className="mt-2 shrink-0 text-slate-300" aria-hidden="true" /><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-3"><label className="flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={action.enabled} onChange={(event) => updateAction(action.id, { enabled: event.target.checked })} />Activa</label><div className="flex items-center gap-2"><span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase tracking-wide ${action.kind === "custom" ? "bg-violet-50 text-violet-700" : "bg-blue-50 text-blue-700"}`}>{action.kind === "custom" ? "Custom" : "Definida"}</span>{action.kind === "custom" && <button type="button" onClick={() => setDraft((current) => current.filter((item) => item.id !== action.id))} className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label={`Eliminar ${action.label}`}><Trash2 size={15} /></button>}</div></div><div className="mt-3 grid gap-3 sm:grid-cols-[1fr_0.75fr_0.75fr]">{action.kind === "custom" ? <label className="text-xs font-semibold text-slate-500">Texto del botón<input value={action.label} onChange={(event) => updateAction(action.id, { label: event.target.value })} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm font-normal text-slate-700 outline-none focus:border-brand focus:ring-4 focus:ring-blue-100" /></label> : <div className="rounded-lg bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Acción definida</p><p className="mt-1 text-sm font-semibold text-slate-700">{action.label}</p></div>}<label className="text-xs font-semibold text-slate-500">Estilo<select value={action.variant} onChange={(event) => updateAction(action.id, { variant: event.target.value as PageActionVariant })} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-normal text-slate-700 outline-none focus:border-brand focus:ring-4 focus:ring-blue-100"><option value="primary">Principal</option><option value="secondary">Secundaria</option><option value="danger">Peligro</option></select></label><div className="rounded-lg bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Comportamiento</p><p className="mt-1 text-sm text-slate-600">{action.actionType === "custom" ? "Custom" : action.actionType === "export" ? "Exportación" : action.actionType === "navigation" ? "Navegación" : "Operación"}</p></div></div>{action.kind === "custom" && <p className="mt-2 text-xs text-slate-400">El botón queda registrado como acción custom. Su operación de negocio se conectará cuando exista el caso de uso correspondiente.</p>}</div></div></article>)}{draft.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 px-5 py-8 text-center text-sm text-slate-500">No hay acciones configuradas. Añade una acción custom para empezar.</div>}<button type="button" onClick={addCustom} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-dashed border-brand px-3.5 py-2.5 text-sm font-semibold text-brand hover:bg-blue-50"><Plus size={16} />Añadir acción custom</button>{error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700">{error}</p>}</div><footer className="flex justify-between border-t border-slate-100 px-6 py-4"><p className="self-center text-xs text-slate-400">Los cambios se guardan para la instalación actual.</p><div className="flex gap-3"><button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancelar</button><button type="button" onClick={save} disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60">{saving ? "Guardando…" : <><Save size={16} />Guardar acciones</>}</button></div></footer></section></div>;
+  function add() {
+    const suffix = crypto.getRandomValues(new Uint32Array(2)).join("-");
+    setDraft((current) => [...current, { id: `custom-${suffix}`, label: "Abrir pantalla", kind: "custom", actionType: "navigation", enabled: true, variant: "secondary" }]);
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    setSaving(true);
+    try {
+      await onSave(draft);
+      onClose();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "No se pudieron guardar las acciones");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <div className="fixed inset-0 z-50 !mt-0 flex items-start justify-end bg-slate-950/35 p-4 sm:p-6">
+    <form onSubmit={save} className="max-h-[calc(100vh-2rem)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="page-actions-config-title">
+      <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+        <h2 id="page-actions-config-title" className="text-xl font-bold text-ink">Configurar acciones</h2>
+        <button type="button" onClick={onClose} disabled={saving} className="grid h-10 w-10 place-items-center rounded-lg hover:bg-slate-100" aria-label="Cerrar configuración de acciones"><X size={19} /></button>
+      </header>
+
+      <fieldset disabled={saving} className="space-y-3 px-5 py-4">
+        {draft.map((action) => <article key={action.id} className="space-y-3 rounded-xl border border-slate-200 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={action.enabled} onChange={(event) => update(action.id, { enabled: event.target.checked })} />{action.kind === "custom" ? "Botón personalizado activo" : action.label}</label>
+            {action.kind === "custom" && <button type="button" onClick={() => setDraft((current) => current.filter((entry) => entry.id !== action.id))} className="grid h-9 w-9 place-items-center rounded-lg text-red-700 hover:bg-red-50" aria-label={`Quitar botón ${action.label}`}><Trash2 size={16} /></button>}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {action.kind === "custom" && <label className="text-xs font-semibold text-slate-700">Texto<input required maxLength={80} className="sga-control mt-1 w-full" value={action.label} onChange={(event) => update(action.id, { label: event.target.value })} /></label>}
+            <label className="text-xs font-semibold text-slate-700">Estilo<select className="sga-control mt-1 w-full" value={action.variant} onChange={(event) => update(action.id, { variant: event.target.value as PageActionVariant })}><option value="primary">Principal</option><option value="secondary">Secundaria</option><option value="danger">Peligro</option></select></label>
+            {action.kind === "custom" && action.actionType === "custom" && <label className="text-xs font-semibold text-slate-700">Acción<select className="sga-control mt-1 w-full" value={action.actionType} onChange={() => update(action.id, { actionType: "navigation" })}>
+              <option value="custom" disabled>Selecciona una acción</option><option value="navigation">Abrir una pantalla</option>
+            </select></label>}
+          </div>
+          {action.kind === "custom" && action.actionType === "navigation" && <label className="block text-xs font-semibold text-slate-700">Pantalla de destino<select required className="sga-control mt-1 block w-full sm:w-1/2" value={action.targetResource ?? ""} onChange={(event) => update(action.id, { targetResource: event.target.value as WorkspaceResource })}><option value="">Selecciona una pantalla</option>{configurableScreens.filter(({ screen }) => screen !== "tasks").map(({ screen, label }) => <option key={screen} value={screen}>{label}</option>)}</select></label>}
+        </article>)}
+        <button type="button" onClick={add} className="sga-control flex items-center gap-2 border-dashed font-semibold text-brand"><Plus size={16} aria-hidden="true" />Añadir botón</button>
+        {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
+      </fieldset>
+
+      <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-100 px-5 py-4">
+        <button type="button" disabled={saving} onClick={onClose} className="sga-control font-semibold">Cancelar</button>
+        <button className="sga-primary flex min-h-11 items-center gap-2" type="submit" disabled={saving}><Save size={16} aria-hidden="true" />{saving ? "Guardando…" : "Guardar acciones"}</button>
+      </footer>
+    </form>
+  </div>;
 }

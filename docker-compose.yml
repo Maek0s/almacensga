@@ -17,15 +17,31 @@ services:
       timeout: 5s
       retries: 10
 
-  api:
+  postgres-development:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: almacensga_development
+      POSTGRES_USER: ${POSTGRES_USER:-almacensga}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-almacensga_dev}
+    volumes:
+      - postgres_development_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api: &local-api
     build:
       context: .
       dockerfile: apps/api/Dockerfile
       target: development
     container_name: api
     restart: unless-stopped
-    environment:
+    environment: &local-api-environment
       NODE_ENV: development
+      SGA_ENVIRONMENT: ${SGA_ENVIRONMENT:-demo}
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER:-almacensga}:${POSTGRES_PASSWORD:-almacensga_dev}@postgres:5432/${POSTGRES_DB:-almacensga}?schema=public
       INTEGRATION_EXECUTION_MODE: ${INTEGRATION_EXECUTION_MODE:-SIMULATED}
@@ -47,6 +63,19 @@ services:
     volumes:
       - ./apps/api:/workspace/apps/api
 
+  api-development:
+    <<: *local-api
+    container_name: sga-api-development
+    ports: []
+    environment:
+      <<: *local-api-environment
+      SGA_ENVIRONMENT: development
+      DATABASE_URL: postgresql://${POSTGRES_USER:-almacensga}:${POSTGRES_PASSWORD:-almacensga_dev}@postgres-development:5432/almacensga_development?schema=public
+      SUPPORT_WEBHOOK_URL: ""
+    depends_on:
+      postgres-development:
+        condition: service_healthy
+
   web:
     build:
       context: .
@@ -55,12 +84,13 @@ services:
     container_name: web
     restart: unless-stopped
     environment:
-      VITE_API_URL: /api
       API_PROXY: http://api:3000
+      DEVELOPMENT_API_PROXY: http://api-development:3000
     ports:
       - "5173:5173"
     depends_on:
       - api
+      - api-development
     volumes:
       - ./apps/web:/workspace/apps/web
 
@@ -84,5 +114,6 @@ services:
 
 volumes:
   postgres_data:
+  postgres_development_data:
   caddy_data:
   caddy_config:

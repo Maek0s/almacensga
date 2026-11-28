@@ -1,7 +1,9 @@
 name: Deploy frontend preview to GitHub Pages
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [master]
   workflow_dispatch:
 
@@ -16,10 +18,17 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
       - name: Use Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -33,6 +42,7 @@ jobs:
         env:
           VITE_BASE_PATH: /almacensga/
           VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_DEVELOPMENT_API_URL: ${{ vars.VITE_DEVELOPMENT_API_URL }}
         run: npm run build --workspace=@almacensga/web
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4

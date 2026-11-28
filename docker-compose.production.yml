@@ -14,14 +14,15 @@ services:
       timeout: 5s
       retries: 12
 
-  api:
+  api: &production-api
     build:
       context: .
       dockerfile: apps/api/Dockerfile
       target: production
     restart: unless-stopped
-    environment:
+    environment: &production-api-environment
       NODE_ENV: production
+      SGA_ENVIRONMENT: ${SGA_ENVIRONMENT:-production}
       PORT: 3000
       DATABASE_URL: ${DATABASE_URL:?Define DATABASE_URL}
       INTEGRATION_EXECUTION_MODE: ${INTEGRATION_EXECUTION_MODE:-SIMULATED}
@@ -38,6 +39,17 @@ services:
       timeout: 3s
       retries: 12
       start_period: 10s
+
+  api-development:
+    <<: *production-api
+    profiles: [development]
+    environment:
+      <<: *production-api-environment
+      SGA_ENVIRONMENT: development
+      DATABASE_URL: ${DATABASE_URL_DEVELOPMENT:-}
+      INTEGRATION_EXECUTION_MODE: SIMULATED
+      SUPPORT_WEBHOOK_URL: ""
+    depends_on: {}
 
   web:
     build:

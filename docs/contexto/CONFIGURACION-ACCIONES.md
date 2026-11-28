@@ -15,7 +15,7 @@ Las acciones definidas no se pueden borrar desde el editor, pero sí se pueden d
 
 ## Acciones custom
 
-Un Developer o Product Owner puede pulsar `Configurar acciones` y después `Añadir acción custom`. Para cada botón se puede configurar:
+Un Developer o Implantador puede pulsar `Configurar acciones` y después `Añadir acción custom`. Para cada botón se puede configurar:
 
 - Texto visible.
 - Activada o desactivada.
@@ -34,7 +34,7 @@ GET /api/page-actions/stock
 PUT /api/page-actions/stock
 ```
 
-El `PUT` requiere `Developer` o `Product Owner`. El gerente puede consultar las acciones y utilizarlas, pero no modificarlas. Cada guardado crea un `AuditEvent` con la acción `SAVE_PAGE_ACTIONS`.
+El `PUT` requiere `Developer` o `Implantador`. El gerente puede consultar las acciones y utilizarlas, pero no modificarlas. Cada guardado crea un `AuditEvent` con la acción `SAVE_PAGE_ACTIONS`.
 
 Ejemplo de contrato:
 
